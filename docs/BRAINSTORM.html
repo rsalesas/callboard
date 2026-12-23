@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Callboard — Brainstorm</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
+<style>
+  :root {
+    --paper: #F5F3F7; --surface: #FFFFFF; --surface-2: #ECE8F1;
+    --ink: #1B1921; --ink-2: #45414F; --muted: #787383;
+    --line: rgba(27,25,33,.12); --line-strong: rgba(27,25,33,.30);
+    --mint: #5B3FB8; --mint-ink: #472F96; --copper: #B3661B; --copper-ink: #8A4C0F; --blue: #1F7A78; --blue-ink: #175F5D;
+    --shadow: 0 1px 2px rgba(27,25,33,.05), 0 10px 28px rgba(27,25,33,.05);
+    --chip-yes-bg: rgba(91,63,184,.12); --chip-yes-fg: var(--mint-ink);
+    --chip-idea-bg: rgba(31,122,120,.12); --chip-idea-fg: var(--blue-ink);
+    --chip-risk-bg: rgba(179,102,27,.12); --chip-risk-fg: var(--copper-ink);
+    --chip-parked-bg: transparent; --chip-parked-fg: var(--muted);
+    --measure: 72ch;
+    --font-display: 'Fraunces', Georgia, serif; --font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) {
+    --paper: #121017; --surface: #1A1722; --surface-2: #231F2D; --ink: #EDEBF2; --ink-2: #C9C5D2; --muted: #928D9E;
+    --line: rgba(237,235,242,.13); --line-strong: rgba(237,235,242,.30);
+    --mint: #A493F2; --mint-ink: #BDB0F7; --copper: #E0A55C; --copper-ink: #EFBE84; --blue: #5FC2BF; --blue-ink: #88D6D3;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.3);
+    --chip-yes-bg: rgba(164,147,242,.16); --chip-idea-bg: rgba(95,194,191,.16); --chip-risk-bg: rgba(224,165,92,.16);
+  } }
+  :root[data-theme='dark'] {
+    --paper: #121017; --surface: #1A1722; --surface-2: #231F2D; --ink: #EDEBF2; --ink-2: #C9C5D2; --muted: #928D9E;
+    --line: rgba(237,235,242,.13); --line-strong: rgba(237,235,242,.30);
+    --mint: #A493F2; --mint-ink: #BDB0F7; --copper: #E0A55C; --copper-ink: #EFBE84; --blue: #5FC2BF; --blue-ink: #88D6D3;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.3);
+    --chip-yes-bg: rgba(164,147,242,.16); --chip-idea-bg: rgba(95,194,191,.16); --chip-risk-bg: rgba(224,165,92,.16);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.65; -webkit-font-smoothing: antialiased; }
+  a { color: var(--mint-ink); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  .masthead { border-bottom: 1px solid var(--line); background: var(--surface); padding: 56px 32px 40px; }
+  .masthead-inner { max-width: 1180px; margin: 0 auto; }
+  .eyebrow { font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 0 0 18px; }
+  .eyebrow .sep { color: var(--line-strong); padding: 0 6px; }
+  h1 { font-family: var(--font-display); font-weight: 600; font-variation-settings: 'opsz' 144; font-size: clamp(2.6rem, 6vw, 4.2rem); line-height: 1; letter-spacing: -.02em; margin: 0; text-wrap: balance; }
+  h1 .thin { font-family: var(--font-body); font-weight: 400; color: var(--muted); display: block; font-size: .36em; margin-top: 16px; }
+  .standfirst { max-width: 64ch; font-size: 1.16rem; line-height: 1.55; color: var(--ink-2); margin: 26px 0 0; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 0 40px; margin-top: 36px; padding-top: 24px; border-top: 1px solid var(--line); font-family: var(--font-mono); font-size: 12px; }
+  .meta-row div { display: flex; flex-direction: column; gap: 2px; }
+  .meta-row dt { color: var(--muted); text-transform: uppercase; letter-spacing: .09em; font-size: 10px; }
+  .meta-row dd { margin: 0; color: var(--ink); font-weight: 500; }
+  .frame { max-width: 1180px; margin: 0 auto; padding: 0 32px 120px; display: grid; grid-template-columns: 1fr; gap: 0 56px; }
+  @media (min-width: 1080px) { .frame { grid-template-columns: 232px minmax(0,1fr); } .frame .toc { display: block; } }
+  .toc { display: none; position: sticky; top: 0; align-self: start; max-height: 100dvh; overflow-y: auto; padding: 48px 0 40px; font-size: 13px; line-height: 1.45; }
+  .toc h2 { font-family: var(--font-mono); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 0 0 14px; font-weight: 500; }
+  .toc ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .toc a { color: var(--ink-2); text-decoration: none; display: flex; gap: 9px; }
+  .toc a:hover { color: var(--mint-ink); }
+  .toc .n { font-family: var(--font-mono); font-size: 11px; color: var(--muted); min-width: 18px; }
+  main { padding-top: 48px; min-width: 0; }
+  section { scroll-margin-top: 24px; padding-bottom: 8px; }
+  section + section { margin-top: 72px; }
+  h2.sec { font-family: var(--font-display); font-weight: 600; font-size: 2rem; letter-spacing: -.015em; line-height: 1.12; margin: 0 0 22px; padding-top: 20px; border-top: 2px solid var(--ink); text-wrap: balance; }
+  h2.sec .n { display: block; font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .16em; color: var(--mint-ink); margin-bottom: 10px; }
+  h3 { font-family: var(--font-display); font-weight: 600; font-size: 1.28rem; margin: 40px 0 12px; text-wrap: balance; }
+  h3 .n { font-family: var(--font-mono); font-size: .72em; font-weight: 500; color: var(--muted); margin-right: 10px; }
+  h4 { font-weight: 600; font-size: .95rem; margin: 26px 0 8px; }
+  p, ul, ol { max-width: var(--measure); }
+  p { margin: 0 0 16px; } ul, ol { margin: 0 0 16px; padding-left: 22px; } li { margin-bottom: 7px; } li::marker { color: var(--muted); }
+  strong { font-weight: 600; } .lede { font-size: 1.06rem; color: var(--ink-2); }
+  code, .mono { font-family: var(--font-mono); font-size: .86em; }
+  p code, li code, td code, dd code { background: var(--surface-2); padding: 1px 5px; border-radius: 3px; color: var(--ink); }
+  .chip { display: inline-block; font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; padding: 2px 7px; border-radius: 3px; vertical-align: 2px; white-space: nowrap; border: 1px solid transparent; }
+  .chip-yes { background: var(--chip-yes-bg); color: var(--chip-yes-fg); }
+  .chip-idea { background: var(--chip-idea-bg); color: var(--chip-idea-fg); }
+  .chip-risk { background: var(--chip-risk-bg); color: var(--chip-risk-fg); }
+  .chip-parked { background: var(--chip-parked-bg); color: var(--chip-parked-fg); border-color: var(--line-strong); }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px 26px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); margin: 0 0 8px; font-size: 13.5px; color: var(--ink-2); max-width: var(--measure); }
+  .legend div { display: flex; align-items: baseline; gap: 9px; }
+  .note { border-left: 3px solid var(--mint); padding: 2px 0 2px 18px; margin: 22px 0; max-width: var(--measure); color: var(--ink-2); }
+  .note.warn { border-left-color: var(--copper); }
+  .note .label { display: block; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--mint-ink); margin-bottom: 4px; }
+  .note.warn .label { color: var(--copper-ink); } .note p:last-child { margin-bottom: 0; }
+  .scroll { overflow-x: auto; margin: 20px 0 26px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  thead th { font-family: var(--font-mono); font-size: 10px; letter-spacing: .11em; text-transform: uppercase; color: var(--muted); font-weight: 500; background: var(--surface-2); white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.num { font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap; }
+  td .ok { color: var(--mint-ink); font-weight: 600; } td .warn { color: var(--copper-ink); font-weight: 600; } td .no { color: var(--muted); }
+  figure { margin: 30px 0; } figure svg { display: block; width: 100%; height: auto; color: var(--ink); font-family: var(--font-body); }
+  .figwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 26px 24px; }
+  figcaption { margin-top: 12px; font-size: 13px; line-height: 1.55; color: var(--muted); max-width: var(--measure); } figcaption b { color: var(--ink-2); font-weight: 600; }
+  pre { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; overflow-x: auto; margin: 20px 0 26px; color: var(--ink-2); }
+  pre i { color: var(--muted); font-style: normal; }
+  /* Idea cards */
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; margin: 18px 0 26px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 18px 20px; box-shadow: var(--shadow); }
+  .card h4 { margin: 0 0 8px; font-family: var(--font-display); font-size: 1.05rem; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .card p { font-size: 14px; color: var(--ink-2); margin: 0 0 8px; max-width: none; }
+  .card .from { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+  /* Log entries */
+  .entry { border-left: 2px solid var(--line-strong); padding: 0 0 4px 20px; margin: 0 0 28px; max-width: var(--measure); }
+  .entry .when { font-family: var(--font-mono); font-size: 11px; color: var(--muted); letter-spacing: .06em; }
+  .entry h4 { margin: 4px 0 8px; font-family: var(--font-display); font-size: 1.1rem; }
+  .entry p:last-child { margin-bottom: 0; }
+  .opt { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 20px 24px 8px; margin: 18px 0 26px; }
+  .opt h4 { margin: 0 0 10px; font-family: var(--font-display); font-size: 1.1rem; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .opt .pc { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
+  .opt .pc h5 { margin: 8px 0 6px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  .opt .pc ul { font-size: 14px; margin: 0 0 12px; padding-left: 18px; }
+  @media (max-width: 640px) { .opt .pc { grid-template-columns: 1fr; } }
+  footer.doc { max-width: 1180px; margin: 0 auto; padding: 32px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+</style>
+
+<header class="masthead">
+  <div class="masthead-inner">
+    <p class="eyebrow">Callboard<span class="sep">/</span>Brainstorm &amp; working notes<span class="sep">/</span>living document</p>
+    <h1>Callboard, thought through<span class="thin">Where the ideas live before they are specified, and where we record how we got there</span></h1>
+    <p class="standfirst">
+      The <a href="SPEC.html">specification</a> says what Callboard is. This document is where we argue about it: the
+      thesis, what is wrong with what exists today, the bets and why, the options not yet chosen with the facts gathered
+      about each, the ideas that are not ready, and a dated log of every conversation that moved something.
+    </p>
+    <dl class="meta-row">
+      <div><dt>Started</dt><dd>2026-12-23</dd></div>
+      <div><dt>Last entry</dt><dd>2026-12-23</dd></div>
+      <div><dt>Authors</dt><dd>The maintainer · Claude</dd></div>
+      <div><dt>Feeds</dt><dd><a href="SPEC.html">SPEC.html</a> decisions</dd></div>
+    </dl>
+  </div>
+</header>
+
+<div class="frame">
+  <nav class="toc" aria-label="Contents">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#b0"><span class="n">0</span><span>How to use this document</span></a></li>
+      <li><a href="#b1"><span class="n">1</span><span>The thesis</span></a></li>
+      <li><a href="#b2"><span class="n">2</span><span>What is wrong today</span></a></li>
+      <li><a href="#b3"><span class="n">3</span><span>The bets</span></a></li>
+      <li><a href="#b4"><span class="n">4</span><span>Naming</span></a></li>
+      <li><a href="#b5"><span class="n">5</span><span>The Rust kit: own core or a layer</span></a></li>
+      <li><a href="#b6"><span class="n">6</span><span>Research log</span></a></li>
+      <li><a href="#b7"><span class="n">7</span><span>How we get there</span></a></li>
+      <li><a href="#b8"><span class="n">8</span><span>Ideas not yet ready</span></a></li>
+      <li><a href="#b9"><span class="n">9</span><span>Risks</span></a></li>
+      <li><a href="#b10"><span class="n">10</span><span>Conversation log</span></a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+<section id="b0">
+  <h2 class="sec"><span class="n">Section 0</span>How to use this document</h2>
+  <p class="lede">Two documents, two jobs. The spec is normative and changes by decision. This one is exploratory and changes by conversation. When something here hardens, it moves to the spec and gets a D-number; when something in the spec is challenged, the argument happens here first.</p>
+  <div class="legend">
+    <div><span class="chip chip-yes">adopted</span><span>Moved into the spec. Kept here for the reasoning.</span></div>
+    <div><span class="chip chip-idea">idea</span><span>Live. Being argued, spiked or waited on.</span></div>
+    <div><span class="chip chip-risk">risk</span><span>Something that could sink the plan, with what we are doing about it.</span></div>
+    <div><span class="chip chip-parked">parked</span><span>Not now. Kept so it is not re-invented.</span></div>
+  </div>
+  <p>Conventions: every conversation that changes anything gets an entry in §10 with the date; every external fact we rely on gets a row in §6 with a link and the date we checked it; every idea gets a card in §8 with where it came from. Nothing is deleted; things are re-chipped.</p>
+  <p>One convention is particular to this pair. The repository is public, so adopting products are never named here
+  either — they are "an App with a helper", "the smallest Rust adopter". Measurements of them are given as counts.
+  Findings about any one product's defects are kept in that product's own repository.</p>
+</section>
+
+<section id="b1">
+  <h2 class="sec"><span class="n">Section 1</span>The thesis</h2>
+  <p class="lede">A maker with several products that agents can drive ends up with several MCP servers, each written when its product needed one. They work. They also disagree with each other in ways nobody chose, and nothing learnt in one reaches the rest.</p>
+  <p>The thesis is that the behaviour of a local MCP server is small enough to write down once and hold every server to
+  by machine, and that doing so is cheaper than the copies. One kit per language carries the behaviour; a checker
+  proves it from the outside; a product's server becomes a table of tools. The interesting consequence is not tidiness
+  but that the hard-won parts — who may connect to an app, what happens to a conversation across an update, what a
+  refusal looks like — stop being the property of whichever product got there first.</p>
+  <div class="note"><span class="label">The one-sentence version</span><p>Write the behaviour once, implement it once per language, and let a checker — not a review — say whether a server conforms.</p></div>
+</section>
+
+<section id="b2">
+  <h2 class="sec"><span class="n">Section 2</span>What is wrong today</h2>
+  <p>Observed on 2026-12-23 in a read-through of ten local MCP servers by one maker, across three languages. Counts,
+  not names.</p>
+  <h3><span class="n">2.1</span>Five stacks for one job</h3>
+  <p>The ten servers sit on five different protocol implementations: an own implementation with a helper and an
+  app, in three near-copies; a second own implementation, standalone, in an original and a derivative; a macro-based
+  framework; two official SDKs; and a small own implementation in a third style. The newest protocol revision is spoken
+  by two of the ten.</p>
+  <h3><span class="n">2.2</span>Copies, and fixes that did not travel</h3>
+  <p>The socket and peer-check code, about five hundred lines, exists three times. So do the schema and tool types. A
+  guard that stops events being lost when a call is cancelled exists in one copy and not its sibling; a rule that
+  ignores environment overrides in released builds exists in two and not the third. The shared kit was already linked
+  by all three for other purposes, and its own server was used by none of them.</p>
+  <h3><span class="n">2.3</span>No agreement on what a failure is</h3>
+  <p>Eight servers return a failed tool call as a tool result marked as an error; two return it as a protocol error,
+  which the model never sees. Three return an unknown tool as a tool result where the protocol calls for a protocol
+  error. Each choice was reasonable alone.</p>
+  <h3><span class="n">2.4</span>Hints are the exception</h3>
+  <p>Hosts use a tool's declared hints to decide what to run without asking. Five servers declare them on most or all
+  tools; five declare none. In one that does, a tool declared read-only can write.</p>
+  <h3><span class="n">2.5</span>Most servers cannot be interrupted</h3>
+  <p>Two servers honour cancellation fully. Most run calls strictly in turn and cannot answer a liveness check while one
+  is running. One exits on an idle timer while its host is still attached.</p>
+  <h3><span class="n">2.6</span>Tests stop short of the binary</h3>
+  <p>A minority test the built executable over real standard streams. The rest test in process, which cannot
+  catch a stray line on standard output or a process that does not exit.</p>
+</section>
+
+<section id="b3">
+  <h2 class="sec"><span class="n">Section 3</span>The bets</h2>
+  <p class="lede">Each bet is a thing we are choosing to believe before we can prove it, with what we lose if it is wrong.</p>
+  <div class="opt">
+    <h4>B1 — The best existing copy of each part can be made general without being rewritten <span class="chip chip-idea">idea</span></h4>
+    <div class="pc">
+      <div><h5>Why we believe it</h5><ul><li>The copies already differ mostly by name.</li><li>The kit already takes every product name from one value, and three products already link it.</li></ul></div>
+      <div><h5>If wrong</h5><ul><li>The bridge layer shrinks to the channel, peer policy and handshake; relay logic stays in products (spec §16.1).</li></ul></div>
+    </div>
+  </div>
+  <div class="opt">
+    <h4>B2 — A checker enforces sameness better than shared source could <span class="chip chip-idea">idea</span></h4>
+    <div class="pc">
+      <div><h5>Why we believe it</h5><ul><li>Two languages cannot share source anyway.</li><li>Every divergence found in §2 was visible from outside the process.</li><li>One product already drives its own binary this way.</li></ul></div>
+      <div><h5>If wrong</h5><ul><li>The kits drift in ways the checker does not look for; each drift found becomes a check, which is slow but converges.</li></ul></div>
+    </div>
+  </div>
+  <div class="opt">
+    <h4>B3 — Following the protocol ourselves, twice, costs less than adapting to someone else's SDK <span class="chip chip-idea">idea</span></h4>
+    <div class="pc">
+      <div><h5>Why we believe it</h5><ul><li>The local surface is small: no HTTP, no sign-in, no client.</li><li>The Swift side already does it, and was first to the newest revision among these servers.</li></ul></div>
+      <div><h5>If wrong</h5><ul><li>The Rust kit becomes a layer over the official SDK (§5, Option B). The Swift kit is unaffected.</li></ul></div>
+    </div>
+  </div>
+  <div class="opt">
+    <h4>B4 — Adopters will accept visible behaviour changes <span class="chip chip-idea">idea</span></h4>
+    <div class="pc">
+      <div><h5>Why we believe it</h5><ul><li>The changes are towards what the protocol says and what hosts expect.</li><li>One maker owns every adopter.</li></ul></div>
+      <div><h5>If wrong</h5><ul><li>A product pins the old behaviour for a release behind its own setting (spec §16.6).</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<section id="b4">
+  <h2 class="sec"><span class="n">Section 4</span>Naming</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Chosen</th><th>Considered</th><th>Why this one</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Callboard</strong> (kept)</td><td>MCPKit · AgentKit</td><td>The maintainer first reached for a kit-style name to sit beside the other kits, preferred MCPKit to AgentKit because the subject is the protocol and not agents in general, then chose to keep Callboard: "It's actually a good name". Keeping it also avoids renaming a package three products already link.</td></tr>
+      <tr><td><strong>Bridge</strong></td><td>Helper · Relay · Shim</td><td>Already the word in the most complete adopter. "Helper" names where it is installed, not what it does; "Relay" is kept for the part of the Bridge that forwards lines.</td></tr>
+      <tr><td><strong>Checker</strong></td><td>Conformance suite · Validator · Doctor</td><td>It checks a running server; "suite" implies tests one reads, "validator" implies a static file. Short enough to say.</td></tr>
+      <tr><td><strong>Hints</strong></td><td>Annotations</td><td>"Annotations" is the protocol's field name and stays in the wire format. "Hints" is what they are to a host, and reminds a maker that they inform and do not bind.</td></tr>
+      <tr><td><strong>Envelope</strong> (kept)</td><td>Result · Outcome</td><td>Already the kit's word. "Result" collides with the protocol's own result object.</td></tr>
+      <tr><td><strong>Named kinds</strong>: read, readWorld, change, act, destroy</td><td>read, readWeb, act, change, destroy</td><td>The most complete adopter says "readWeb"; "readWorld" covers messages and files from outside as well as pages.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="b5">
+  <h2 class="sec"><span class="n">Section 5</span>The Rust kit: own core or a layer</h2>
+  <p class="lede">Settled on 2026-12-23 as spec D9, in favour of Option A; kept for the reasoning. It was the one real fork in the first draft (then spec Q1). The maintainer asked for "a kit that is like the Swift one, but for Rust". The Swift one implements the protocol itself. Whether "like" extends that far is the question.</p>
+  <div class="opt">
+    <h4>Option A — Own implementation of the protocol and tool layers <span class="chip chip-yes">adopted</span></h4>
+    <div class="pc">
+      <div><h5>For</h5><ul>
+        <li>Parity by construction: the same revisions, error mapping and schema output as the Swift kit, because the kit decides them.</li>
+        <li>No asynchronous runtime. One Rust adopter is deliberately synchronous and says so in its source.</li>
+        <li>No exposure to an SDK's release pace: it has reached its third major version since the oldest of these servers adopted it, and neither server using it is on a current one.</li>
+        <li>The newest revision, which neither SDK-based server speaks, arrives when the kit adopts it.</li>
+      </ul></div>
+      <div><h5>Against</h5><ul>
+        <li>Every revision is followed twice, by the same maker.</li>
+        <li>Two adopters lose derive macros they use on sixty tools between them, unless the kit accepts derived schemas (spec Q4).</li>
+        <li>An own implementation is one more thing to be wrong; the SDK has many users finding its faults.</li>
+      </ul></div>
+    </div>
+  </div>
+  <div class="opt">
+    <h4>Option B — A layer over the official SDK <span class="chip chip-parked">parked</span></h4>
+    <div class="pc">
+      <div><h5>For</h5><ul>
+        <li>Least to write and least to migrate: the two SDK-based servers keep their tool declarations.</li>
+        <li>Revisions arrive with an upgrade.</li>
+      </ul></div>
+      <div><h5>Against</h5><ul>
+        <li>The synchronous adopter must take a runtime or stay outside the kit.</li>
+        <li>The kit can add hints, confinement and an error convention, but the faults, ordering and schema form are the SDK's; the spec would need a column for "as the SDK does".</li>
+        <li>An upgrade across two major versions is itself a migration, due regardless.</li>
+      </ul></div>
+    </div>
+  </div>
+  <div class="note"><span class="label">Where Claude leans, today</span><p>Option A, tested by S2 before anything depends on it. The deciding point is P1: a kit whose observable behaviour is partly someone else's cannot promise sameness, and sameness is what the kit is for. The cost — following revisions twice — is real but small for a stdio-only, tools-first surface, and S2 puts a number on it. If S2 shows the crate past roughly three thousand lines or needing more than three dependencies, lean reverses.</p></div>
+</section>
+
+<section id="b6">
+  <h2 class="sec"><span class="n">Section 6</span>Research log</h2>
+  <p class="lede">Every external fact the plan rests on, what we found, where, and when. A row goes stale after six months and should be re-checked.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Checked</th><th>Question</th><th>Finding</th><th>Source</th></tr></thead>
+    <tbody>
+      <tr><td class="num">2026-12-23</td><td>What is the current protocol revision?</td><td>2026-07-28, stable. Earlier stable revisions: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05.</td><td><a href="https://modelcontextprotocol.io/specification/versioning">Specification, versioning</a> · <a href="https://github.com/modelcontextprotocol/modelcontextprotocol/releases">releases</a></td></tr>
+      <tr><td class="num">2026-12-23</td><td>What does 2026-07-28 change for a server?</td><td>It is stateless: the opening exchange and protocol-level sessions are removed. Servers must implement <code>server/discover</code>. Every request carries metadata naming its revision and client capabilities, and should name the client. An unsupported revision is refused with error −32022 listing those supported.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">2026-07-28 changelog</a> · <a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning">versioning</a></td></tr>
+      <tr><td class="num">2026-12-23</td><td>Which revisions have batches?</td><td>Added in 2025-03-26; removed in 2025-06-18. So exactly one revision defines them.</td><td><a href="https://modelcontextprotocol.io/specification/2025-03-26/changelog">2025-03-26 changelog</a> · <a href="https://modelcontextprotocol.io/specification/2025-06-18/changelog">2025-06-18 changelog</a></td></tr>
+      <tr><td class="num">2026-12-23</td><td>How should a tool failure be reported?</td><td>Execution failures, including input validation, in the tool result with the error mark; clients should pass them to the model. An unknown tool is a protocol error, −32602.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">2026-07-28, tools</a></td></tr>
+      <tr><td class="num">2026-12-23</td><td>What error does a missing resource get?</td><td>−32602 in the current revision, changed from −32002; clients should still accept the old number.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/server/resources">2026-07-28, resources</a></td></tr>
+      <tr><td class="num">2026-12-23</td><td>How current is the official Rust SDK, and what is its licence?</td><td>Newest version 3.17.0, published 2026-12-22. Apache-2.0. The two servers that use it are on 1.3 and 1.7.</td><td><a href="https://crates.io/crates/rmcp">crates.io, rmcp</a> · the servers' own manifests</td></tr>
+      <tr><td class="num">2026-12-23</td><td>What does moving the smallest hand-written Rust Server onto the crate take?</td><td>Its protocol file went from 276 lines to 168, with no protocol left in it; its three end-to-end tests of the built binary pass, with eight assertions changed where a refusal that had been a protocol error is now a tool result. The crate grew to 1,833 lines and 27 tests for it. Done in a working copy, not kept: the dependency is a path on one machine.</td><td>This repository, <code>rust/callboard</code>, and the adopter's own tests</td></tr>
+      <tr><td class="num">2026-12-23</td><td>How large is a first own protocol core in Rust, and what does it depend on?</td><td>1,691 lines of source and 669 of tests, as formatted; one direct dependency, a JSON library, and two more behind it. 24 tests pass, including liveness and cancellation over real pipes. Measured on an Apple-silicon laptop with the compiler of 2026-11. It covers tools only (spec §9.5), and no Server has moved to it yet, so S2 is not closed.</td><td>This repository, <code>rust/callboard</code></td></tr>
+      <tr><td class="num">2026-12-23</td><td>How large is the Swift kit today?</td><td>4,324 lines of source across three modules, counted on this date at the head of the main branch.</td><td>This repository</td></tr>
+      <tr><td class="num">2026-12-23</td><td>Is the repository public?</td><td>Yes. Hence spec D6 and the convention in §0.</td><td>The hosting service's own report</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Not yet checked, and marked so in the spec: which revisions each version of the official SDKs supports; the licence of
+  the JSON library the Rust kit would use; which hosts send the stateless revision (S4).</p>
+</section>
+
+<section id="b7">
+  <h2 class="sec"><span class="n">Section 7</span>How we get there</h2>
+  <ol>
+    <li><strong>The Checker first.</strong> Even a thin one turns §2 from a reading into a report, gives every later step something to pass, and is useful to servers that will never adopt.</li>
+    <li><strong>Then the tool layer.</strong> It is nearly identical in three places already, has no platform dependency, and every other layer's examples need it.</li>
+    <li><strong>Then the bridge, from the most complete copy.</strong> One product moves completely before a second starts, so the layer is shaped by a whole adoption and not by three partial ones.</li>
+    <li><strong>The Rust kit in parallel, from the smallest adopter.</strong> It shares nothing with the Swift work but the document and the Checker.</li>
+    <li><strong>Largest adopters last.</strong> By then the kit has changed shape for the last time.</li>
+  </ol>
+  <h3><span class="n">7.1</span>Working rules</h3>
+  <ul>
+    <li>Every design conversation ends with an entry in §10 and, if something moved, a spec change with a version bump in its changelog.</li>
+    <li>Nothing is <span class="chip chip-yes">decided</span> without a consequence written next to it.</li>
+    <li>A defect found in a product while adopting is fixed in that product and, if the kit could have prevented it, becomes a check.</li>
+    <li>Nothing that names a product is committed here.</li>
+  </ul>
+</section>
+
+<section id="b8">
+  <h2 class="sec"><span class="n">Section 8</span>Ideas not yet ready</h2>
+  <p class="lede">Cards. Each says where it came from and what would make it ready. The bar is "interesting", not "correct".</p>
+  <div class="cards">
+    <div class="card"><h4>A read-only capability, not a read-only hint <span class="chip chip-idea">idea</span></h4><p>A tool declared read-only is handed a handle that cannot write — a read-only database connection, a file root opened without write access — so the promise is kept by construction and not by probe. Rests on products routing their state through such handles.</p><p class="from">from: Claude, 2026-12-23, after finding a read-only tool that writes · needs: one adopter willing to try it</p></div>
+    <div class="card"><h4>The Checker as a host matrix <span class="chip chip-idea">idea</span></h4><p>Record what real hosts send — ordering, revisions, batches — as transcripts, and replay each host's habits against a server. S4 would then produce fixtures and not only a table.</p><p class="from">from: Claude, 2026-12-23 · needs: S4</p></div>
+    <div class="card"><h4>Bridge-only adoption for a framework-based product <span class="chip chip-parked">parked</span></h4><p>A product whose tools come from another framework could still take the Channel and Peer policy, replacing a same-user-only check with the signed one, without touching its tools.</p><p class="from">from: Claude, 2026-12-23 · parked by the maintainer the same day: "we can always come back"</p></div>
+    <div class="card"><h4>A shared written checklist for servers outside both kits <span class="chip chip-parked">parked</span></h4><p>Guidance for servers in other languages. Superseded for now by the decision that there is no third kit and that such servers receive fixes only; the Checker's report serves as the checklist.</p><p class="from">from: the maintainer, 2026-12-23 ("a set of guidance") · parked by spec D4</p></div>
+    <div class="card"><h4>One event queue for every product <span class="chip chip-idea">idea</span></h4><p>Two adopters deliver events — a new message, an answered request — with the next result, each with its own rules for what happens on cancellation. The kit could own the queue and the rule (spec §5.4 already states the rule).</p><p class="from">from: the review of 2026-12-23 · needs: M2, to see whether the two agree</p></div>
+  </div>
+</section>
+
+<section id="b9">
+  <h2 class="sec"><span class="n">Section 9</span>Risks</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>#</th><th>Risk</th><th>Likelihood</th><th>Impact</th><th>What we do</th></tr></thead>
+    <tbody>
+      <tr><td class="num">R1</td><td><span class="chip chip-risk">risk</span> The kit is written and adopters do not move, leaving six stacks instead of five.</td><td>Medium</td><td>High</td><td>An adoption is defined as a deletion (spec §11.2); M2 is one product adopting completely before any other work.</td></tr>
+      <tr><td class="num">R2</td><td><span class="chip chip-risk">risk</span> Something private reaches the public repository through a fixture, a test name or these documents.</td><td>Medium</td><td>High</td><td>Spec D6 and the release check in §16.5; fixtures from a neutral example product only; the convention in §0.</td></tr>
+      <tr><td class="num">R3</td><td><span class="chip chip-risk">risk</span> Two kits drift, and the Checker does not look where they differ.</td><td>Medium</td><td>Medium</td><td>Shared fixtures; every drift found becomes a check (B2).</td></tr>
+      <tr><td class="num">R4</td><td><span class="chip chip-risk">risk</span> A breaking change in the kit lands in every product at once.</td><td>Low</td><td>High</td><td>Adopters pin versions and move deliberately; the Checker runs in each adopter's own tests against the version it pins.</td></tr>
+      <tr><td class="num">R5</td><td><span class="chip chip-risk">risk</span> The peer check, now shared, has a flaw that is now everywhere.</td><td>Low</td><td>High</td><td>It is the most reviewed code in the kit, tested against real signatures (spec §16.5), and it was already in three products; sharing adds no exposure and makes one fix reach all.</td></tr>
+      <tr><td class="num">R6</td><td><span class="chip chip-risk">risk</span> The own Rust core falls behind the protocol.</td><td>Medium</td><td>Medium</td><td>S2 measures the cost first; the fallback to a layer is kept open (spec Q1).</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="b10">
+  <h2 class="sec"><span class="n">Section 10</span>Conversation log</h2>
+  <p class="lede">Newest first. One entry per conversation that moved something; what was said, what changed, what is still open because of it.</p>
+
+  <div class="entry">
+    <div class="when">2026-12-23 · the maintainer and Claude · the first Server moved</div>
+    <h4>What the smallest Server needed that the spec did not allow</h4>
+    <p><strong>Said.</strong> Offered a choice of what to do with the new crate, the maintainer chose to move the smallest hand-written Server onto it first.</p>
+    <p><strong>Found.</strong> The move worked without an asynchronous runtime and took the protocol out of the product entirely (§6). It needed five things of the kit. Its tool names carry no prefix and are what its guide and command line teach. Its failures are lists of diagnostics, and one of its tools returns a text meant to be read as written; neither fits Code, sentence and hint. Some arguments are whole documents, which a closed object Schema refuses. Its operations do not watch for cancellation, so a call past its deadline kept running while the next began, over the same files. And it parsed messages strictly, refusing repeated keys, which the crate's JSON library does not.</p>
+    <p><strong>Changed.</strong> Spec 0.3: the kit lets such a product keep its names (Q8) and answer in its own fields (Q9); the structure shape; the in-turn rule and <code>E_BUSY</code> in §5.4; repeated keys listed in §9.5 as a loss. Claude chose to bend the kit rather than the product each time, because the product's shapes are published and its maintainer has not been asked to change them; Q8 and Q9 put that choice back to them.</p>
+    <p><strong>Open because of it.</strong> Q2 blocks keeping the move. Q8 and Q9. The product had to say what kind each of its tools is, which nothing in it recorded before; where that was not plain the tool was declared a change, and its maintainer should confirm the list. S2 still wants a Checker.</p>
+  </div>
+
+  <div class="entry">
+    <div class="when">2026-12-23 · the maintainer and Claude · later the same day</div>
+    <h4>Own core for the Rust kit, and its first version</h4>
+    <p><strong>Said.</strong> Claude asked whether the Rust kit should implement the protocol itself, like the Swift one, or sit on the official SDK, and recommended its own core. The maintainer: "Sure let's do it."</p>
+    <p><strong>Found.</strong> A first version of the crate, written the same day: 1,691 lines, one direct dependency, no asynchronous runtime, 24 tests (§6). Writing it showed that cancelling every call the moment input closes makes a Server impossible to drive from a script, which the spec had required.</p>
+    <p><strong>Changed.</strong> Spec 0.2: Q1 closed as D9; §9.1 decided; §9.5 added; §5.4 corrected, with a new target in §16.3.</p>
+    <p><strong>Open because of it.</strong> S2 is only half done: the crate exists, but its exit criterion is a real Server running on it. Q2, since the crate was put in this repository without that being decided. Q4, which the two SDK-based adopters need answered before they can move. The stateless reply fields in the crate follow what the Swift adopters send and have not been checked against the published Revision field by field (S4).</p>
+  </div>
+
+  <div class="entry">
+    <div class="when">2026-12-23 · the maintainer and Claude · the first conversation</div>
+    <h4>From a review of ten servers to one kit in two languages</h4>
+    <p><strong>Said.</strong> The maintainer asked for a review of every app that provides an MCP server locally, and a comparison. On reading it, they proposed two tracks: Mac apps that need a server "could use the same things … so we could build a library", public "as long as there's nothing private in it"; and for the servers that are the product themselves, in other languages, "we can't really have a kit. But we could maybe have a set of guidance." Claude answered that the split is by language and not by whether there is a helper — a standalone Swift server belongs in the kit too — that the kit already half-exists as Callboard, and that guidance alone drifts and wants a checker beside it. The maintainer agreed on the Swift side, chose to keep the name ("It's actually a good name. So let's make sure we use it everywhere"), set the framework-based product aside ("we can always come back"), and then changed the second track: they have stopped using one of the three languages for new work, use Rust for nearly everything else, and so "let's do a kit that is like the Swift one, but for Rust", with the remaining servers left as they are, fixed when they have bugs, and eventually replaced.</p>
+    <p><strong>Found.</strong> Five protocol stacks across ten servers; three copies of the socket and peer code; no shared convention for failures or hints; the detail in §2. The current protocol revision and its rules for failures, in §6. The official Rust SDK two major versions ahead of the servers that use it.</p>
+    <p><strong>Changed.</strong> Spec 0.1 written: D1–D8, Q1–Q7, S1–S4, M0–M5.</p>
+    <p><strong>Open because of it.</strong> Q1, whether "like the Swift one" means an own protocol core in Rust — Claude leans yes, pending S2 (§5). Q2, whether the Rust kit lives in this repository. Whether these two documents, being public, say too much or too little about adopters: they are described by shape only, which the maintainer has not yet seen.</p>
+  </div>
+</section>
+
+  </main>
+</div>
+
+<footer class="doc">
+  Callboard · brainstorm and working notes · started 2026-12-23 · append, don't delete.
+</footer>
+
+<script>
+  // In-page navigation that does not rely on the viewer honouring hash links.
+  (function () {
+    function go(id, push) {
+      var el = document.getElementById(id);
+      if (!el) return false;
+      var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+      // Nudge embedded web views that leave the newly exposed area unpainted after a scroll.
+      requestAnimationFrame(function () { document.body.style.willChange = 'transform'; requestAnimationFrame(function () { document.body.style.willChange = ''; }); });
+      if (push) { try { history.replaceState(null, '', '#' + id); } catch (e) {} }
+      return true;
+    }
+    document.addEventListener('click', function (ev) {
+      var a = ev.target.closest && ev.target.closest('a[href^="#"]');
+      if (!a) return;
+      var id = a.getAttribute('href').slice(1);
+      if (go(id, true)) { ev.preventDefault(); ev.stopPropagation(); }
+    }, true);
+    if (location.hash.length > 1) { setTimeout(function () { go(location.hash.slice(1), false); }, 0); }
+  })();
+</script>
+</html>

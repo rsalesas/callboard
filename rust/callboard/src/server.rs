@@ -1,0 +1,831 @@
+//! The protocol layer and the stdio loop (SPEC §5, §9.4).
+//!
+//! Lines are read on the calling thread and never wait on a tool: a tool call
+//! is handed to a dispatcher, which runs it on a thread of its own and waits
+//! for it up to the deadline. That is what lets `ping` and cancellation be
+//! answered while a tool is busy, with no async runtime.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+
+use crate::confine::Roots;
+use crate::product::Product;
+use crate::protocol::{self as rpc, SERVER_INFO_KEY, VERSION_KEY};
+use crate::schema::Schema;
+use crate::tool::{Args, Call, Outcome, Refusal, Reply, Tool, code};
+
+type Handler = Arc<dyn Fn(&Args, &Call) -> Reply + Send + Sync>;
+
+/// How tool calls run (SPEC §5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calls {
+    /// One at a time, in arrival order.
+    InTurn,
+    /// Up to this many at once; replies leave as they finish.
+    Together(usize),
+}
+
+struct Entry {
+    tool: Tool,
+    schema: Arc<Schema>,
+    handler: Handler,
+}
+
+/// A local MCP server: a product, its tools, and the protocol around them.
+pub struct Server {
+    product: Product,
+    version: String,
+    instructions: String,
+    roots: Roots,
+    entries: Vec<Entry>,
+    calls: Calls,
+    deadline: Duration,
+    patience: Duration,
+    line_limit: usize,
+    reply_limit: usize,
+    exports: Option<PathBuf>,
+    stamp: bool,
+    bare_names: bool,
+}
+
+/// What became of one call.
+struct Ran {
+    /// The line to send; none when the host cancelled the call.
+    reply: Option<Value>,
+    /// Set when the call passed its deadline and its tool has not returned.
+    left_running: Option<Receiver<Reply>>,
+}
+
+/// What one line asks for.
+enum Asked {
+    /// Nothing to say: a notification, or a blank line.
+    Nothing,
+    /// Answer now.
+    Reply(Value),
+    /// Run a tool, then answer.
+    Run(Job),
+}
+
+struct Job {
+    id: Value,
+    entry: usize,
+    arguments: Map<String, Value>,
+    stateless: bool,
+    call: Call,
+}
+
+impl Server {
+    pub fn new(product: Product) -> Self {
+        Self {
+            product,
+            version: "0.0.0".to_owned(),
+            instructions: String::new(),
+            roots: Roots::default(),
+            entries: Vec::new(),
+            calls: Calls::InTurn,
+            deadline: Duration::from_secs(200),
+            patience: Duration::from_secs(2),
+            line_limit: 16 * 1024 * 1024,
+            reply_limit: 60_000,
+            exports: None,
+            stamp: false,
+            bare_names: false,
+        }
+    }
+
+    /// The product's version, as a host is told it.
+    pub fn version(mut self, version: &str) -> Self {
+        self.version = version.to_owned();
+        self
+    }
+
+    /// What a host should know before using the tools.
+    pub fn instructions(mut self, text: &str) -> Self {
+        self.instructions = text.to_owned();
+        self
+    }
+
+    /// A directory that path arguments naming `name` are confined to.
+    pub fn root(mut self, name: &str, directory: &Path) -> Self {
+        self.roots.insert(name, directory);
+        self
+    }
+
+    pub fn calls(mut self, calls: Calls) -> Self {
+        if let Calls::Together(limit) = calls {
+            assert!(
+                limit > 0,
+                "Calls::Together needs at least one call at a time"
+            );
+        }
+        self.calls = calls;
+        self
+    }
+
+    /// How long a call may run before the host is told it timed out.
+    pub fn deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    /// How long calls in flight are given to finish once input closes.
+    pub fn patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
+        self
+    }
+
+    /// The longest line accepted from a host, in bytes.
+    pub fn line_limit(mut self, bytes: usize) -> Self {
+        self.line_limit = bytes;
+        self
+    }
+
+    /// Replies longer than `characters` are written whole to `directory` and
+    /// cut in the reply, with `W_OUTPUT_TRUNCATED` (SPEC §7.3).
+    pub fn exports(mut self, directory: &Path, characters: usize) -> Self {
+        self.exports = Some(directory.to_owned());
+        self.reply_limit = characters;
+        self
+    }
+
+    /// Ends every tool description with the product's name and version, for
+    /// hosts that drop a server's own name and instructions.
+    pub fn stamp_descriptions(mut self, stamp: bool) -> Self {
+        self.stamp = stamp;
+        self
+    }
+
+    /// Lets tools keep names without the product's prefix. For a product
+    /// whose tool names are already published; a new product takes the prefix.
+    pub fn bare_tool_names(mut self) -> Self {
+        self.bare_names = true;
+        self
+    }
+
+    /// Adds a tool. Panics on a name without the product's prefix, a name
+    /// used twice, or a path argument naming a root that is not set: a table
+    /// that breaks the contract is not built.
+    pub fn tool<F>(&mut self, tool: Tool, handler: F) -> &mut Self
+    where
+        F: Fn(&Args, &Call) -> Outcome + Send + Sync + 'static,
+    {
+        self.tool_reply(tool, move |args, call| handler(args, call).into())
+    }
+
+    /// Adds a tool that answers in the product's own fields ([`Reply`]).
+    /// Checked as [`Server::tool`] checks.
+    pub fn tool_reply<F>(&mut self, tool: Tool, handler: F) -> &mut Self
+    where
+        F: Fn(&Args, &Call) -> Reply + Send + Sync + 'static,
+    {
+        let prefix = self.product.tool_prefix();
+        assert!(
+            self.bare_names || (tool.name.starts_with(&prefix) && tool.name.len() > prefix.len()),
+            "tool \"{}\" must be named {prefix}*",
+            tool.name
+        );
+        assert!(
+            self.entries
+                .iter()
+                .all(|entry| entry.tool.name != tool.name),
+            "tool \"{}\" is registered twice",
+            tool.name
+        );
+        if let Schema::Object { properties, .. } = &tool.input {
+            for (name, schema) in properties {
+                if let Schema::Path { root, .. } = schema {
+                    assert!(
+                        self.roots.get(root).is_some(),
+                        "tool \"{}\": argument \"{name}\" names the root \"{root}\", which is not set; call Server::root first",
+                        tool.name
+                    );
+                }
+            }
+        }
+        let schema = Arc::new(tool.input.clone());
+        self.entries.push(Entry {
+            tool,
+            schema,
+            handler: Arc::new(handler),
+        });
+        self
+    }
+
+    /// A short digest of the tool list as published. It changes whenever what
+    /// a host would be told changes.
+    pub fn fingerprint(&self) -> String {
+        let listed = self.tools_json().to_string();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in listed.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    fn tools_json(&self) -> Value {
+        let stamp = self
+            .stamp
+            .then(|| format!("{} {}", self.product.name, self.version));
+        Value::Array(
+            self.entries
+                .iter()
+                .map(|entry| entry.tool.to_json(stamp.as_deref()))
+                .collect(),
+        )
+    }
+
+    fn server_info(&self) -> Value {
+        json!({ "name": self.product.command, "title": self.product.name, "version": self.version })
+    }
+
+    /// Capabilities are derived from what is served, never declared by hand.
+    fn capabilities(&self) -> Value {
+        json!({ "tools": { "listChanged": false } })
+    }
+
+    // ── One line in ─────────────────────────────────────────────────────
+
+    fn ask(&self, line: &str, in_flight: Option<&InFlight>) -> Asked {
+        if line.trim().is_empty() {
+            return Asked::Nothing;
+        }
+        let request: Value = match serde_json::from_str(line) {
+            Ok(request) => request,
+            Err(error) => {
+                return Asked::Reply(rpc::error(
+                    &Value::Null,
+                    rpc::PARSE_ERROR,
+                    &format!("Parse error: {error}"),
+                ));
+            }
+        };
+        // A batch is an array, and so not a request, in every revision.
+        let Some(object) = request.as_object() else {
+            return Asked::Reply(rpc::error(
+                &Value::Null,
+                rpc::INVALID_REQUEST,
+                "Invalid request",
+            ));
+        };
+        let id = object.get("id");
+        let Some(method) = object.get("method").and_then(Value::as_str) else {
+            return Asked::Reply(rpc::error(
+                id.unwrap_or(&Value::Null),
+                rpc::INVALID_REQUEST,
+                "Invalid request",
+            ));
+        };
+        let empty = Value::Object(Map::new());
+        let params = object.get("params").unwrap_or(&empty);
+
+        // No id: a notification. Never answered, and never does work.
+        let Some(id) = id else {
+            if method == "notifications/cancelled"
+                && let Some(in_flight) = in_flight
+                && let Some(request_id) = params.get("requestId")
+            {
+                in_flight.cancel(request_id);
+            }
+            return Asked::Nothing;
+        };
+
+        let named = params
+            .get("_meta")
+            .and_then(|meta| meta.get(VERSION_KEY))
+            .and_then(Value::as_str);
+        if let Some(revision) = named
+            && !rpc::STATELESS_REVISIONS.contains(&revision)
+        {
+            return Asked::Reply(rpc::error_with(
+                id,
+                rpc::UNSUPPORTED_REVISION,
+                "Unsupported protocol version",
+                json!({ "supported": rpc::all_revisions(), "requested": revision }),
+            ));
+        }
+        // A probe without a revision is answered in the stateless shape.
+        let stateless = named.is_some() || method == "server/discover";
+        let finish = |value: Value, cacheable: bool| {
+            Asked::Reply(rpc::result(
+                id,
+                if stateless {
+                    self.complete(value, cacheable)
+                } else {
+                    value
+                },
+            ))
+        };
+
+        match method {
+            "initialize" => {
+                let asked = params.get("protocolVersion").and_then(Value::as_str);
+                finish(
+                    json!({
+                        "protocolVersion": rpc::agreed(asked),
+                        "capabilities": self.capabilities(),
+                        "serverInfo": self.server_info(),
+                        "instructions": self.instructions,
+                    }),
+                    false,
+                )
+            }
+            "server/discover" => finish(
+                json!({
+                    "supportedVersions": rpc::all_revisions(),
+                    "capabilities": self.capabilities(),
+                    "instructions": self.instructions,
+                }),
+                true,
+            ),
+            "ping" => finish(json!({}), false),
+            "tools/list" => finish(json!({ "tools": self.tools_json() }), true),
+            "tools/call" => {
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return Asked::Reply(rpc::error(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        "tools/call needs a name",
+                    ));
+                };
+                let Some(entry) = self
+                    .entries
+                    .iter()
+                    .position(|entry| entry.tool.name == name)
+                else {
+                    return Asked::Reply(rpc::error(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        &format!("Unknown tool: {name}"),
+                    ));
+                };
+                // Arguments that are not an object are refused, not treated as empty.
+                let arguments = match params.get("arguments") {
+                    None | Some(Value::Null) => Map::new(),
+                    Some(Value::Object(arguments)) => arguments.clone(),
+                    Some(_) => {
+                        let refusal =
+                            Refusal::new(code::INVALID_ARGUMENTS, "arguments: expected an object");
+                        return Asked::Reply(rpc::result(
+                            id,
+                            self.tool_result(Err(refusal).into(), stateless),
+                        ));
+                    }
+                };
+                Asked::Run(Job {
+                    id: id.clone(),
+                    entry,
+                    arguments,
+                    stateless,
+                    call: Call::new(),
+                })
+            }
+            _ => Asked::Reply(rpc::error(
+                id,
+                rpc::METHOD_NOT_FOUND,
+                &format!("Method not found: {method}"),
+            )),
+        }
+    }
+
+    /// A stateless result says it is complete and who answered. The fields
+    /// follow what the Swift adopters send for 2026-07-28 (SPEC S4 verifies).
+    fn complete(&self, value: Value, cacheable: bool) -> Value {
+        let mut object = match value {
+            Value::Object(object) => object,
+            _ => Map::new(),
+        };
+        object.insert("resultType".into(), json!("complete"));
+        let meta = object.entry("_meta").or_insert_with(|| json!({}));
+        if let Some(meta) = meta.as_object_mut() {
+            meta.insert(SERVER_INFO_KEY.into(), self.server_info());
+        }
+        if cacheable {
+            object.insert("ttlMs".into(), json!(300_000));
+            object.insert("cacheScope".into(), json!("private"));
+        }
+        Value::Object(object)
+    }
+
+    // ── One tool call ───────────────────────────────────────────────────
+
+    /// Checks the arguments, runs the tool on a thread of its own, and waits
+    /// for it up to the deadline.
+    fn run(self: &Arc<Self>, job: &Job) -> Ran {
+        let entry = &self.entries[job.entry];
+        let answer =
+            |reply: Reply| Some(rpc::result(&job.id, self.tool_result(reply, job.stateless)));
+        let arguments = Value::Object(job.arguments.clone());
+        if let Err(refusal) = entry.schema.validate(&arguments, "arguments") {
+            return Ran {
+                reply: answer(Err(refusal).into()),
+                left_running: None,
+            };
+        }
+
+        let args = Args::new(
+            job.arguments.clone(),
+            entry.schema.clone(),
+            Arc::new(self.roots.clone()),
+        );
+        let handler = entry.handler.clone();
+        let call = job.call.clone();
+        let (done, finished) = mpsc::channel();
+        let name = entry.tool.name.clone();
+        thread::Builder::new()
+            .name(name.clone())
+            .spawn(move || {
+                // A panic in a tool is a refusal, not the end of the session.
+                let reply = catch_unwind(AssertUnwindSafe(|| handler(&args, &call)))
+                    .unwrap_or_else(|panic| {
+                        let why = panic
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| panic.downcast_ref::<&str>().copied())
+                            .unwrap_or("a panic");
+                        Err(Refusal::new(
+                            code::INTERNAL,
+                            &format!("{name} failed unexpectedly ({why})"),
+                        ))
+                        .into()
+                    });
+                let _ = done.send(reply);
+            })
+            .expect("a thread for the tool call");
+
+        match finished.recv_timeout(self.deadline) {
+            // A cancelled call sends no reply.
+            Ok(_) if job.call.is_cancelled() => Ran {
+                reply: None,
+                left_running: None,
+            },
+            Ok(reply) => Ran {
+                reply: answer(reply),
+                left_running: None,
+            },
+            Err(RecvTimeoutError::Timeout) => {
+                // Tell the tool to stop. If the flag was already set, the host
+                // cancelled first and wants no reply.
+                let cancelled_first = job.call.cancelled.swap(true, Ordering::SeqCst);
+                let refusal = Refusal::new(
+                    code::TIMEOUT,
+                    &format!(
+                        "{} did not finish within {} s",
+                        entry.tool.name,
+                        self.deadline.as_secs()
+                    ),
+                );
+                Ran {
+                    reply: if cancelled_first {
+                        None
+                    } else {
+                        answer(Err(refusal).into())
+                    },
+                    left_running: Some(finished),
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => Ran {
+                reply: answer(
+                    Err(Refusal::new(
+                        code::INTERNAL,
+                        &format!("{} ended without an answer", entry.tool.name),
+                    ))
+                    .into(),
+                ),
+                left_running: None,
+            },
+        }
+    }
+
+    /// The Envelope, sent twice on purpose: as structured content and as text,
+    /// because hosts differ in which they pass to the model (SPEC §7.1).
+    fn tool_result(&self, reply: Reply, stateless: bool) -> Value {
+        let is_error = reply.failed;
+        let mut fields = Map::new();
+        fields.insert("ok".into(), json!(!is_error));
+        fields.extend(reply.fields.into_iter().filter(|(key, _)| key != "ok"));
+        let mut envelope = Value::Object(fields);
+        let printed = serde_json::to_string_pretty(&envelope).unwrap_or_default();
+        let mut text = reply.text.unwrap_or_else(|| printed.clone());
+        if !is_error
+            && let Some(directory) = &self.exports
+            && text.chars().count() > self.reply_limit
+            && let Some(path) = self.export(directory, &printed)
+        {
+            let kept: String = text.chars().take(self.reply_limit).collect();
+            envelope = json!({
+                "ok": true,
+                "warnings": [{ "code": code::OUTPUT_TRUNCATED, "path": path, "characters": text.chars().count() }],
+                "truncated": kept,
+            });
+            text = serde_json::to_string_pretty(&envelope).unwrap_or_default();
+        }
+        let result = json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": envelope,
+            "isError": is_error,
+        });
+        if stateless {
+            self.complete(result, false)
+        } else {
+            result
+        }
+    }
+
+    fn export(&self, directory: &Path, text: &str) -> Option<String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(directory).ok()?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!(
+            "{}-reply-{stamp}-{number}.json",
+            self.product.command
+        ));
+        std::fs::write(&path, text).ok()?;
+        Some(path.to_string_lossy().into_owned())
+    }
+
+    // ── Serving ─────────────────────────────────────────────────────────
+
+    /// Answers one line, running any tool call before returning. For tests
+    /// and for a product's own command line; a host is served by [`serve`].
+    ///
+    /// [`serve`]: Server::serve
+    pub fn handle_line(self: &Arc<Self>, line: &str) -> Option<String> {
+        match self.ask(line, None) {
+            Asked::Nothing => None,
+            Asked::Reply(reply) => Some(reply.to_string()),
+            Asked::Run(job) => self.run(&job).reply.map(|reply| reply.to_string()),
+        }
+    }
+
+    /// Serves a host on standard input and output until input closes.
+    /// Nothing but protocol is ever written to standard output.
+    pub fn serve_stdio(self) -> io::Result<()> {
+        self.serve(io::stdin(), io::stdout())
+    }
+
+    /// Serves a host on any pair of streams until `input` ends.
+    pub fn serve<R, W>(self, input: R, output: W) -> io::Result<()>
+    where
+        R: Read,
+        W: Write + Send + 'static,
+    {
+        let server = Arc::new(self);
+        let output = Arc::new(Mutex::new(output));
+        let in_flight = InFlight::default();
+        let (queue, jobs) = mpsc::channel::<Job>();
+        let jobs = Arc::new(Mutex::new(jobs));
+
+        let dispatchers = match server.calls {
+            Calls::InTurn => 1,
+            Calls::Together(limit) => limit,
+        };
+        for number in 0..dispatchers {
+            let (server, jobs, output, in_flight) = (
+                server.clone(),
+                jobs.clone(),
+                output.clone(),
+                in_flight.clone(),
+            );
+            thread::Builder::new()
+                .name(format!("dispatch-{number}"))
+                .spawn(move || dispatch(&server, &jobs, &output, &in_flight))?;
+        }
+
+        let mut input = BufReader::new(input);
+        let mut buffer = Vec::new();
+        loop {
+            let asked = match read_line(&mut input, &mut buffer, server.line_limit)? {
+                Line::End => break,
+                Line::TooLong => Asked::Reply(rpc::error(
+                    &Value::Null,
+                    rpc::PARSE_ERROR,
+                    &format!(
+                        "Parse error: a line is limited to {} bytes",
+                        server.line_limit
+                    ),
+                )),
+                Line::Text => match std::str::from_utf8(&buffer) {
+                    Ok(line) => server.ask(line, Some(&in_flight)),
+                    Err(_) => Asked::Reply(rpc::error(
+                        &Value::Null,
+                        rpc::PARSE_ERROR,
+                        "Parse error: not UTF-8",
+                    )),
+                },
+            };
+            match asked {
+                Asked::Nothing => {}
+                Asked::Reply(reply) => write_line(&output, &reply)?,
+                Asked::Run(job) => {
+                    in_flight.begin(&job);
+                    // The dispatchers live as long as the queue; a failed
+                    // send means none is left, which cannot happen here.
+                    let _ = queue.send(job);
+                }
+            }
+        }
+
+        // Input closed: the host is going. Calls in flight get a moment to
+        // finish, then are told to stop, and the server returns either way.
+        drop(queue);
+        in_flight.wait_until_idle(server.patience);
+        in_flight.cancel_all();
+        Ok(())
+    }
+}
+
+fn dispatch<W: Write>(
+    server: &Arc<Server>,
+    jobs: &Arc<Mutex<Receiver<Job>>>,
+    output: &Arc<Mutex<W>>,
+    in_flight: &InFlight,
+) {
+    // A call that passed its deadline while its tool kept running. In turn
+    // means no tool starts beside another, so the next call waits for it, and
+    // is refused rather than started if it outlasts that call's deadline too.
+    let mut runaway: Option<(String, Receiver<Reply>)> = None;
+    loop {
+        // Holding the lock while waiting is the queue: whoever holds it takes
+        // the next job, and the others wait their turn for the lock.
+        let job = match jobs.lock() {
+            Ok(jobs) => jobs.recv(),
+            Err(_) => return,
+        };
+        let Ok(job) = job else { return };
+        if let Some((name, finished)) = &runaway {
+            if matches!(
+                finished.recv_timeout(server.deadline),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                let refusal = Refusal::new(
+                    code::BUSY,
+                    &format!("An earlier call to {name} is still running."),
+                )
+                .hint("Try again later.");
+                in_flight.end(&job);
+                if !job.call.is_cancelled() {
+                    let reply = server.tool_result(Err(refusal).into(), job.stateless);
+                    let _ = write_line(output, &rpc::result(&job.id, reply));
+                }
+                continue;
+            }
+            runaway = None;
+        }
+        let ran = server.run(&job);
+        in_flight.end(&job);
+        if let Some(reply) = ran.reply {
+            let _ = write_line(output, &reply);
+        }
+        if server.calls == Calls::InTurn
+            && let Some(finished) = ran.left_running
+        {
+            runaway = Some((server.entries[job.entry].tool.name.clone(), finished));
+        }
+    }
+}
+
+fn write_line<W: Write>(output: &Arc<Mutex<W>>, reply: &Value) -> io::Result<()> {
+    let mut output = output
+        .lock()
+        .map_err(|_| io::Error::other("the output lock was poisoned"))?;
+    // One write per line, so replies from different calls never interleave.
+    let mut line = reply.to_string();
+    line.push('\n');
+    output.write_all(line.as_bytes())?;
+    output.flush()
+}
+
+/// Each accepted call's cancellation flag, by request id.
+type Flags = HashMap<String, Arc<AtomicBool>>;
+
+/// The calls that have been accepted and not yet answered.
+#[derive(Clone, Default)]
+struct InFlight {
+    state: Arc<(Mutex<Flags>, Condvar)>,
+}
+
+impl InFlight {
+    fn key(id: &Value) -> String {
+        id.to_string()
+    }
+
+    fn begin(&self, job: &Job) {
+        if let Ok(mut calls) = self.state.0.lock() {
+            calls.insert(Self::key(&job.id), job.call.cancelled.clone());
+        }
+    }
+
+    fn end(&self, job: &Job) {
+        if let Ok(mut calls) = self.state.0.lock() {
+            calls.remove(&Self::key(&job.id));
+            self.state.1.notify_all();
+        }
+    }
+
+    fn cancel(&self, id: &Value) {
+        if let Ok(calls) = self.state.0.lock()
+            && let Some(cancelled) = calls.get(&Self::key(id))
+        {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn cancel_all(&self) {
+        if let Ok(calls) = self.state.0.lock() {
+            for cancelled in calls.values() {
+                cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn wait_until_idle(&self, patience: Duration) {
+        let until = Instant::now() + patience;
+        let Ok(mut calls) = self.state.0.lock() else {
+            return;
+        };
+        while !calls.is_empty() {
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            match self.state.1.wait_timeout(calls, left) {
+                Ok((next, _)) => calls = next,
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+enum Line {
+    /// `buffer` holds one line, without its line ending.
+    Text,
+    /// The line was over the limit and has been skipped whole.
+    TooLong,
+    End,
+}
+
+/// Reads one line into `buffer`, never holding more than `limit` bytes of it.
+fn read_line<R: Read>(
+    input: &mut BufReader<R>,
+    buffer: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<Line> {
+    buffer.clear();
+    let mut too_long = false;
+    let mut read_any = false;
+    loop {
+        let available = match input.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            if !read_any {
+                return Ok(Line::End);
+            }
+            break;
+        }
+        read_any = true;
+        let (taken, ended) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (available.len(), false),
+        };
+        let content = if ended {
+            &available[..taken - 1]
+        } else {
+            &available[..taken]
+        };
+        if !too_long {
+            if buffer.len() + content.len() > limit {
+                too_long = true;
+                buffer.clear();
+            } else {
+                buffer.extend_from_slice(content);
+            }
+        }
+        input.consume(taken);
+        if ended {
+            break;
+        }
+    }
+    if too_long {
+        return Ok(Line::TooLong);
+    }
+    if buffer.last() == Some(&b'\r') {
+        buffer.pop();
+    }
+    Ok(Line::Text)
+}
