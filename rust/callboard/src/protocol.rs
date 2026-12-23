@@ -1,0 +1,47 @@
+//! JSON-RPC shapes and the revisions the kit speaks (SPEC §5.1, Appendix B).
+
+use serde_json::{Value, json};
+
+/// Revisions agreed by an `initialize` exchange, preferred first.
+pub const SESSIONED_REVISIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Revisions with no opening exchange: every request names its revision.
+pub const STATELESS_REVISIONS: [&str; 1] = ["2026-07-28"];
+
+/// Where a stateless request names its revision, under `params._meta`.
+pub(crate) const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+pub(crate) const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+
+pub(crate) const PARSE_ERROR: i64 = -32700;
+pub(crate) const INVALID_REQUEST: i64 = -32600;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
+pub(crate) const UNSUPPORTED_REVISION: i64 = -32022;
+
+pub(crate) fn result(id: &Value, value: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": value })
+}
+
+pub(crate) fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+pub(crate) fn error_with(id: &Value, code: i64, message: &str, data: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message, "data": data } })
+}
+
+/// The revision a sessioned host is answered with: its own if the kit speaks
+/// it, otherwise the newest the kit speaks.
+pub(crate) fn agreed(asked: Option<&str>) -> &'static str {
+    SESSIONED_REVISIONS
+        .into_iter()
+        .find(|revision| Some(*revision) == asked)
+        .unwrap_or(SESSIONED_REVISIONS[0])
+}
+
+pub(crate) fn all_revisions() -> Vec<&'static str> {
+    STATELESS_REVISIONS
+        .into_iter()
+        .chain(SESSIONED_REVISIONS)
+        .collect()
+}

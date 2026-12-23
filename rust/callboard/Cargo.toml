@@ -1,0 +1,15 @@
+[package]
+name = "callboard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license-file = "../../LICENSE"
+description = "Product-free plumbing for local MCP servers: the protocol, the tool contract and path confinement, over stdio, with no async runtime"
+publish = false
+
+[dependencies]
+# Keys kept in the order a tool wrote them: an Envelope reaches the host as written.
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints.rust]
+unsafe_code = "forbid"
