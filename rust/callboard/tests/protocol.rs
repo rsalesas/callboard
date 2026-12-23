@@ -1,0 +1,455 @@
+//! The behaviour in SPEC §5–§7 and §9.3, one line at a time.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use callboard::{Kind, Schema, Server, Tool, Value, confine, json};
+use common::{call, parse, product, request, scratch, server};
+
+fn ask(server: &Arc<Server>, line: &str) -> Value {
+    parse(&server.handle_line(line).expect("a reply"))
+}
+
+fn example() -> Arc<Server> {
+    Arc::new(server(&scratch("protocol")))
+}
+
+#[test]
+fn a_known_revision_is_agreed_and_an_unknown_one_gets_the_newest() {
+    let server = example();
+    let reply = ask(
+        &server,
+        &request(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
+    );
+    assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(reply["result"]["serverInfo"]["name"], "example");
+    assert_eq!(reply["result"]["serverInfo"]["version"], "1.2.3");
+    assert_eq!(reply["result"]["instructions"], "An example.");
+    let reply = ask(
+        &server,
+        &request(2, "initialize", json!({ "protocolVersion": "1999-01-01" })),
+    );
+    assert_eq!(reply["result"]["protocolVersion"], "2025-11-25");
+}
+
+#[test]
+fn use_before_initialize_is_tolerated() {
+    let reply = ask(&example(), &request(1, "tools/list", json!({})));
+    assert!(reply["result"]["tools"].is_array());
+}
+
+#[test]
+fn every_listed_tool_says_what_it_is() {
+    let reply = ask(&example(), &request(1, "tools/list", json!({})));
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    for tool in tools {
+        assert!(tool["name"].as_str().unwrap().starts_with("example_"));
+        assert!(!tool["title"].as_str().unwrap().is_empty());
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                tool["annotations"][hint].is_boolean(),
+                "{} lacks {hint}",
+                tool["name"]
+            );
+        }
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert!(tool["inputSchema"].get("$schema").is_none());
+    }
+    assert_eq!(tools[2]["annotations"]["readOnlyHint"], false);
+    // A path is published as a plain string.
+    assert_eq!(
+        tools[5]["inputSchema"]["properties"]["file"],
+        json!({ "type": "string" })
+    );
+}
+
+#[test]
+fn a_success_is_an_envelope_sent_twice() {
+    let reply = ask(
+        &example(),
+        &call(1, "example_echo", json!({ "text": "hello" })),
+    );
+    let result = &reply["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        result["structuredContent"],
+        json!({ "ok": true, "text": "hello", "count": 1 })
+    );
+    let keys: Vec<&String> = result["structuredContent"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(
+        keys,
+        ["ok", "text", "count"],
+        "ok first, then the tool's own order"
+    );
+    assert_eq!(
+        parse(result["content"][0]["text"].as_str().unwrap()),
+        result["structuredContent"]
+    );
+}
+
+#[test]
+fn a_refusal_is_an_answer_with_the_error_mark() {
+    let reply = ask(&example(), &call(1, "example_refuse", json!({})));
+    assert!(reply.get("error").is_none());
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({ "ok": false, "code": "E_NOT_TODAY", "error": "Not today.", "hint": "Try tomorrow." })
+    );
+}
+
+#[test]
+fn bad_arguments_are_refused_before_the_tool_runs() {
+    let server = example();
+    let code = |arguments: Value| {
+        let reply = ask(&server, &call(1, "example_echo", arguments));
+        assert_eq!(reply["result"]["isError"], true);
+        let envelope = reply["result"]["structuredContent"].clone();
+        assert_eq!(envelope["code"], "E_INVALID_ARGUMENTS");
+        envelope["error"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(code(json!({})), "arguments: missing \"text\"");
+    assert_eq!(
+        code(json!({ "text": "a", "txet": "b" })),
+        "arguments: unknown property \"txet\""
+    );
+    assert_eq!(
+        code(json!({ "text": 3 })),
+        "arguments.text: expected a string"
+    );
+    // Exact types: neither true nor 2.0 is an integer.
+    assert_eq!(
+        code(json!({ "text": "a", "count": true })),
+        "arguments.count: expected an integer"
+    );
+    assert_eq!(
+        code(json!({ "text": "a", "count": 2.0 })),
+        "arguments.count: expected an integer"
+    );
+    assert_eq!(
+        code(json!({ "text": "a", "count": 9 })),
+        "arguments.count: must be at most 3"
+    );
+
+    let reply = ask(
+        &server,
+        &request(
+            2,
+            "tools/call",
+            json!({ "name": "example_echo", "arguments": [1] }),
+        ),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"],
+        "arguments: expected an object"
+    );
+}
+
+#[test]
+fn an_unknown_tool_is_a_protocol_error() {
+    let reply = ask(&example(), &call(1, "example_nope", json!({})));
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(reply["error"]["message"], "Unknown tool: example_nope");
+    let reply = ask(&example(), &request(2, "tools/call", json!({})));
+    assert_eq!(reply["error"]["code"], -32602);
+}
+
+#[test]
+fn faults_in_the_protocol_each_get_their_answer() {
+    let server = example();
+    let reply = ask(&server, "this is not json");
+    assert_eq!(
+        (&reply["error"]["code"], &reply["id"]),
+        (&json!(-32700), &Value::Null)
+    );
+    // A batch is not a request, in any revision.
+    let reply = ask(&server, &format!("[{}]", request(1, "ping", json!({}))));
+    assert_eq!(
+        (&reply["error"]["code"], &reply["id"]),
+        (&json!(-32600), &Value::Null)
+    );
+    let reply = ask(&server, r#"{"jsonrpc":"2.0","id":7}"#);
+    assert_eq!(
+        (&reply["error"]["code"], &reply["id"]),
+        (&json!(-32600), &json!(7))
+    );
+    let reply = ask(&server, &request(8, "no/such", json!({})));
+    assert_eq!(reply["error"]["code"], -32601);
+    assert_eq!(
+        ask(&server, &request(9, "ping", json!({})))["result"],
+        json!({})
+    );
+    assert!(server.handle_line("   ").is_none());
+}
+
+#[test]
+fn a_notification_is_never_answered_and_never_does_work() {
+    let server = example();
+    let before = common::WROTE.load(Ordering::SeqCst);
+    let line =
+        json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "example_write" } });
+    assert!(server.handle_line(&line.to_string()).is_none());
+    assert!(
+        server
+            .handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .is_none()
+    );
+    assert_eq!(common::WROTE.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn a_stateless_request_is_answered_without_an_opening_exchange() {
+    let server = example();
+    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision } });
+
+    let reply = ask(&server, &request(1, "tools/list", meta("2026-07-28")));
+    assert_eq!(reply["result"]["resultType"], "complete");
+    assert_eq!(
+        reply["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "example"
+    );
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 9);
+
+    let reply = ask(&server, &request(2, "tools/list", meta("2031-01-01")));
+    assert_eq!(reply["error"]["code"], -32022);
+    assert_eq!(reply["error"]["data"]["requested"], "2031-01-01");
+    assert_eq!(reply["error"]["data"]["supported"][0], "2026-07-28");
+
+    // Discovery is answered with or without a revision.
+    let reply = ask(&server, &request(3, "server/discover", json!({})));
+    assert_eq!(
+        reply["result"]["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        reply["result"]["capabilities"]["tools"]["listChanged"],
+        false
+    );
+
+    let mut params = meta("2026-07-28");
+    params["name"] = json!("example_echo");
+    params["arguments"] = json!({ "text": "hi" });
+    let reply = ask(&server, &request(4, "tools/call", params));
+    assert_eq!(reply["result"]["resultType"], "complete");
+    assert_eq!(reply["result"]["structuredContent"]["text"], "hi");
+}
+
+#[test]
+fn a_panic_in_a_tool_is_a_refusal_and_the_session_goes_on() {
+    let server = example();
+    let reply = ask(&server, &call(1, "example_break", json!({})));
+    assert_eq!(reply["result"]["structuredContent"]["code"], "E_INTERNAL");
+    assert_eq!(
+        ask(&server, &request(2, "ping", json!({})))["result"],
+        json!({})
+    );
+}
+
+#[test]
+fn a_call_past_its_deadline_is_refused_and_told_to_stop() {
+    let server = Arc::new(server(&scratch("deadline")).deadline(Duration::from_millis(40)));
+    let reply = ask(&server, &call(1, "example_slow", json!({ "ms": 5_000 })));
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(reply["result"]["structuredContent"]["code"], "E_TIMEOUT");
+}
+
+#[test]
+fn a_path_argument_is_confined_by_being_declared() {
+    let project = scratch("confine");
+    std::fs::create_dir_all(project.join("notes")).unwrap();
+    std::fs::write(project.join("notes/a.txt"), "a").unwrap();
+    let server = Arc::new(server(&project));
+    let root = project.canonicalize().unwrap();
+
+    let reply = ask(
+        &server,
+        &call(1, "example_where", json!({ "file": "notes/a.txt" })),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["resolved"],
+        root.join("notes/a.txt").to_string_lossy().as_ref()
+    );
+    // A file that does not exist yet is still inside.
+    let reply = ask(
+        &server,
+        &call(2, "example_where", json!({ "file": "notes/new/b.txt" })),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["resolved"],
+        root.join("notes/new/b.txt").to_string_lossy().as_ref()
+    );
+
+    for escape in [
+        "/etc/hosts",
+        "../outside.txt",
+        "notes/../../outside.txt",
+        "",
+    ] {
+        let reply = ask(
+            &server,
+            &call(3, "example_where", json!({ "file": escape })),
+        );
+        assert_eq!(
+            reply["result"]["structuredContent"]["code"], "E_PATH_OUTSIDE_ROOT",
+            "{escape:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_root_is_refused() {
+    let project = scratch("links");
+    let elsewhere = scratch("elsewhere");
+    std::fs::write(elsewhere.join("secret.txt"), "s").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, project.join("out")).unwrap();
+    std::os::unix::fs::symlink(project.join("missing"), project.join("dangling")).unwrap();
+    std::fs::create_dir_all(project.join("real")).unwrap();
+    std::os::unix::fs::symlink(project.join("real"), project.join("inside")).unwrap();
+
+    assert_eq!(
+        confine(&project, "out/secret.txt").unwrap_err().code,
+        "E_PATH_OUTSIDE_ROOT"
+    );
+    assert_eq!(
+        confine(&project, "out/new.txt").unwrap_err().code,
+        "E_PATH_OUTSIDE_ROOT"
+    );
+    assert_eq!(
+        confine(&project, "dangling/x").unwrap_err().code,
+        "E_PATH_OUTSIDE_ROOT"
+    );
+    // A link that stays inside is followed.
+    let resolved = confine(&project, "inside/x.txt").unwrap();
+    assert_eq!(resolved, project.canonicalize().unwrap().join("real/x.txt"));
+}
+
+#[test]
+fn a_long_reply_is_written_whole_and_cut() {
+    let exports = scratch("exports");
+    let server = Arc::new(server(&scratch("long")).exports(&exports, 1_000));
+    let reply = ask(
+        &server,
+        &call(1, "example_long", json!({ "characters": 5_000 })),
+    );
+    let envelope = &reply["result"]["structuredContent"];
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["warnings"][0]["code"], "W_OUTPUT_TRUNCATED");
+    assert_eq!(
+        envelope["truncated"].as_str().unwrap().chars().count(),
+        1_000
+    );
+    let whole = std::fs::read_to_string(envelope["warnings"][0]["path"].as_str().unwrap()).unwrap();
+    assert_eq!(parse(&whole)["text"].as_str().unwrap().len(), 5_000);
+
+    let short = ask(
+        &server,
+        &call(2, "example_long", json!({ "characters": 10 })),
+    );
+    assert!(
+        short["result"]["structuredContent"]
+            .get("warnings")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_fingerprint_follows_the_published_list() {
+    let project = scratch("fingerprint");
+    let one = server(&project);
+    let same = server(&project);
+    let mut more = server(&project);
+    more.tool(
+        Tool::new("example_extra", "Extra", "One more.", Kind::Read),
+        |_, _| Ok(json!({})),
+    );
+    assert_eq!(one.fingerprint(), same.fingerprint());
+    assert_ne!(one.fingerprint(), more.fingerprint());
+    assert_ne!(
+        one.fingerprint(),
+        server(&project).stamp_descriptions(true).fingerprint()
+    );
+}
+
+#[test]
+#[should_panic(expected = "must be named example_*")]
+fn a_tool_without_the_products_prefix_is_not_built() {
+    Server::new(product()).tool(Tool::new("list", "List", "Lists.", Kind::Read), |_, _| {
+        Ok(json!({}))
+    });
+}
+
+#[test]
+#[should_panic(expected = "which is not set")]
+fn a_path_argument_needs_its_root() {
+    Server::new(product()).tool(
+        Tool::new("example_open", "Open", "Opens.", Kind::Read)
+            .input(Schema::object().required("file", Schema::path("project"))),
+        |_, _| Ok(json!({})),
+    );
+}
+
+#[test]
+fn a_product_may_answer_in_its_own_fields() {
+    let server = example();
+    let reply = ask(
+        &server,
+        &call(1, "example_report", json!({ "document": { "a": 1 } })),
+    );
+    assert_eq!(reply["result"]["isError"], false);
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({ "ok": true, "lines": 2 })
+    );
+    // The text is the product's, as written, not the fields printed.
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "first line\nsecond line"
+    );
+
+    let reply = ask(
+        &server,
+        &call(2, "example_report", json!({ "document": [1] })),
+    );
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({ "ok": false, "errors": [{ "code": "not_an_object", "path": "/" }] })
+    );
+    let reply = ask(
+        &server,
+        &call(3, "example_report", json!({ "document": "text" })),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"],
+        "arguments.document: expected an object or an array"
+    );
+}
+
+#[test]
+fn a_product_with_published_names_may_keep_them() {
+    let mut server = Server::new(product()).bare_tool_names();
+    server.tool(Tool::new("list", "List", "Lists.", Kind::Read), |_, _| {
+        Ok(json!({}))
+    });
+    let reply = ask(&Arc::new(server), &call(1, "list", json!({})));
+    assert_eq!(reply["result"]["structuredContent"]["ok"], true);
+}

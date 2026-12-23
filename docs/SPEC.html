@@ -1,0 +1,1276 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Callboard Specification</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
+<style>
+  /* ── Tokens ─────────────────────────────────────────────────────────────── */
+  :root {
+    --paper: #F5F3F7;
+    --surface: #FFFFFF;
+    --surface-2: #ECE8F1;
+    --ink: #1B1921;
+    --ink-2: #45414F;
+    --muted: #787383;
+    --line: rgba(27, 25, 33, 0.12);
+    --line-strong: rgba(27, 25, 33, 0.30);
+    --mint: #5B3FB8;
+    --mint-ink: #472F96;
+    --copper: #B3661B;
+    --copper-ink: #8A4C0F;
+    --blue: #1F7A78;
+    --blue-ink: #175F5D;
+    --shadow: 0 1px 2px rgba(27, 25, 33, 0.05), 0 10px 28px rgba(27, 25, 33, 0.05);
+
+    --chip-decided-bg: rgba(91, 63, 184, 0.12);  --chip-decided-fg: var(--mint-ink);
+    --chip-proposed-bg: rgba(31, 122, 120, 0.12);  --chip-proposed-fg: var(--blue-ink);
+    --chip-verify-bg: rgba(179, 102, 27, 0.12);    --chip-verify-fg: var(--copper-ink);
+    --chip-open-bg: transparent;                  --chip-open-fg: var(--muted);
+
+    --measure: 72ch;
+    --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+    --font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) {
+      --paper: #121017; --surface: #1A1722; --surface-2: #231F2D;
+      --ink: #EDEBF2; --ink-2: #C9C5D2; --muted: #928D9E;
+      --line: rgba(237, 235, 242, 0.13); --line-strong: rgba(237, 235, 242, 0.30);
+      --mint: #A493F2; --mint-ink: #BDB0F7; --copper: #E0A55C; --copper-ink: #EFBE84; --blue: #5FC2BF; --blue-ink: #88D6D3;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.3);
+      --chip-decided-bg: rgba(164,147,242,.16); --chip-proposed-bg: rgba(95,194,191,.16); --chip-verify-bg: rgba(224,165,92,.16);
+    }
+  }
+  :root[data-theme='dark'] {
+    --paper: #121017; --surface: #1A1722; --surface-2: #231F2D;
+    --ink: #EDEBF2; --ink-2: #C9C5D2; --muted: #928D9E;
+    --line: rgba(237, 235, 242, 0.13); --line-strong: rgba(237, 235, 242, 0.30);
+    --mint: #A493F2; --mint-ink: #BDB0F7; --copper: #E0A55C; --copper-ink: #EFBE84; --blue: #5FC2BF; --blue-ink: #88D6D3;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.3);
+    --chip-decided-bg: rgba(164,147,242,.16); --chip-proposed-bg: rgba(95,194,191,.16); --chip-verify-bg: rgba(224,165,92,.16);
+  }
+
+  /* ── Base ───────────────────────────────────────────────────────────────── */
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.65; -webkit-font-smoothing: antialiased; }
+  a { color: var(--mint-ink); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:focus-visible, summary:focus-visible { outline: 2px solid var(--copper); outline-offset: 3px; border-radius: 2px; }
+
+  /* ── Masthead ───────────────────────────────────────────────────────────── */
+  .masthead { border-bottom: 1px solid var(--line); background: var(--surface); padding: 56px 32px 40px; }
+  .masthead-inner { max-width: 1180px; margin: 0 auto; }
+  .eyebrow { font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 0 0 18px; }
+  .eyebrow .sep { color: var(--line-strong); padding: 0 6px; }
+  h1 { font-family: var(--font-display); font-weight: 600; font-variation-settings: 'opsz' 144; font-size: clamp(2.6rem, 6vw, 4.2rem); line-height: 1.0; letter-spacing: -0.02em; margin: 0; text-wrap: balance; }
+  h1 .thin { font-family: var(--font-body); font-weight: 400; color: var(--muted); display: block; font-size: 0.36em; letter-spacing: 0; margin-top: 16px; }
+  .standfirst { max-width: 64ch; font-size: 1.16rem; line-height: 1.55; color: var(--ink-2); margin: 26px 0 0; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 0 40px; margin-top: 36px; padding-top: 24px; border-top: 1px solid var(--line); font-family: var(--font-mono); font-size: 12px; }
+  .meta-row div { display: flex; flex-direction: column; gap: 2px; }
+  .meta-row dt { color: var(--muted); text-transform: uppercase; letter-spacing: .09em; font-size: 10px; }
+  .meta-row dd { margin: 0; color: var(--ink); font-weight: 500; }
+
+  /* ── Frame ──────────────────────────────────────────────────────────────── */
+  .frame { max-width: 1180px; margin: 0 auto; padding: 0 32px 120px; display: grid; grid-template-columns: 1fr; gap: 0 56px; }
+  @media (min-width: 1080px) { .frame { grid-template-columns: 232px minmax(0, 1fr); } .frame .toc { display: block; } }
+  .toc { display: none; position: sticky; top: 0; align-self: start; max-height: 100dvh; overflow-y: auto; padding: 48px 0 40px; font-size: 13px; line-height: 1.45; }
+  .toc h2 { font-family: var(--font-mono); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 0 0 14px; font-weight: 500; }
+  .toc ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .toc a { color: var(--ink-2); text-decoration: none; display: flex; gap: 9px; }
+  .toc a:hover { color: var(--mint-ink); }
+  .toc .n { font-family: var(--font-mono); font-size: 11px; color: var(--muted); min-width: 18px; }
+  main { padding-top: 48px; min-width: 0; }
+
+  /* ── Sections & prose ───────────────────────────────────────────────────── */
+  section { scroll-margin-top: 24px; padding-bottom: 8px; }
+  section + section { margin-top: 72px; }
+  h2.sec { font-family: var(--font-display); font-weight: 600; font-size: 2rem; letter-spacing: -0.015em; line-height: 1.12; margin: 0 0 22px; padding-top: 20px; border-top: 2px solid var(--ink); text-wrap: balance; }
+  h2.sec .n { display: block; font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .16em; color: var(--mint-ink); margin-bottom: 10px; }
+  h3 { font-family: var(--font-display); font-weight: 600; font-size: 1.28rem; letter-spacing: -0.005em; margin: 40px 0 12px; text-wrap: balance; }
+  h3 .n { font-family: var(--font-mono); font-size: 0.72em; font-weight: 500; color: var(--muted); margin-right: 10px; }
+  h4 { font-family: var(--font-body); font-weight: 600; font-size: .95rem; margin: 26px 0 8px; }
+  p, ul, ol { max-width: var(--measure); }
+  p { margin: 0 0 16px; }
+  ul, ol { margin: 0 0 16px; padding-left: 22px; }
+  li { margin-bottom: 7px; }
+  li::marker { color: var(--muted); }
+  strong { font-weight: 600; }
+  .lede { font-size: 1.06rem; color: var(--ink-2); }
+  code, .mono { font-family: var(--font-mono); font-size: .86em; }
+  p code, li code, td code, th code, dd code { background: var(--surface-2); padding: 1px 5px; border-radius: 3px; color: var(--ink); }
+
+  /* ── Chips ──────────────────────────────────────────────────────────────── */
+  .chip { display: inline-block; font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; padding: 2px 7px; border-radius: 3px; vertical-align: 2px; white-space: nowrap; border: 1px solid transparent; }
+  .chip-decided { background: var(--chip-decided-bg); color: var(--chip-decided-fg); }
+  .chip-proposed { background: var(--chip-proposed-bg); color: var(--chip-proposed-fg); }
+  .chip-verify { background: var(--chip-verify-bg); color: var(--chip-verify-fg); }
+  .chip-open { background: var(--chip-open-bg); color: var(--chip-open-fg); border-color: var(--line-strong); }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px 26px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); margin: 0 0 8px; font-size: 13.5px; color: var(--ink-2); max-width: var(--measure); }
+  .legend div { display: flex; align-items: baseline; gap: 9px; }
+
+  /* ── Callouts ───────────────────────────────────────────────────────────── */
+  .note { border-left: 3px solid var(--mint); padding: 2px 0 2px 18px; margin: 22px 0; max-width: var(--measure); color: var(--ink-2); }
+  .note.warn { border-left-color: var(--copper); }
+  .note .label { display: block; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--mint-ink); margin-bottom: 4px; }
+  .note.warn .label { color: var(--copper-ink); }
+  .note p:last-child { margin-bottom: 0; }
+
+  /* ── Spec blocks ────────────────────────────────────────────────────────── */
+  .block { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 22px 24px 6px; margin: 18px 0 26px; box-shadow: var(--shadow); }
+  .block > h4 { margin: 0 0 16px; font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .block dl { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 0 18px; margin: 0; }
+  .block dt { font-family: var(--font-mono); font-size: 10px; letter-spacing: .11em; text-transform: uppercase; color: var(--muted); padding: 9px 0; border-top: 1px solid var(--line); }
+  .block dd { margin: 0; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14.5px; line-height: 1.6; color: var(--ink-2); min-width: 0; }
+  .block dd:first-of-type, .block dt:first-of-type { border-top: 0; }
+  .block dd ul { margin: 0; padding-left: 18px; max-width: none; }
+  .block dd li { margin-bottom: 4px; }
+  @media (max-width: 640px) { .block dl { grid-template-columns: 1fr; gap: 0; } .block dd { border-top: 0; padding-top: 0; } }
+
+  /* ── Tables ─────────────────────────────────────────────────────────────── */
+  .scroll { overflow-x: auto; margin: 20px 0 26px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  thead th { font-family: var(--font-mono); font-size: 10px; letter-spacing: .11em; text-transform: uppercase; color: var(--muted); font-weight: 500; background: var(--surface-2); white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; font-family: var(--font-mono); font-size: 12.5px; }
+  td .ok { color: var(--mint-ink); font-weight: 600; }
+  td .warn { color: var(--copper-ink); font-weight: 600; }
+  td .no { color: var(--muted); }
+
+  /* ── Figures ────────────────────────────────────────────────────────────── */
+  figure { margin: 30px 0; }
+  figure svg { display: block; width: 100%; max-width: 100%; height: auto; color: var(--ink); font-family: var(--font-body); }
+  .figwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 26px 24px; }
+  figcaption { margin-top: 12px; font-size: 13px; line-height: 1.55; color: var(--muted); max-width: var(--measure); }
+  figcaption b { color: var(--ink-2); font-weight: 600; }
+
+  /* ── Code ───────────────────────────────────────────────────────────────── */
+  pre { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; overflow-x: auto; margin: 20px 0 26px; color: var(--ink-2); }
+  pre b { color: var(--copper-ink); font-weight: 500; }
+  pre i { color: var(--muted); font-style: normal; }
+  details { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 0 20px; margin: 20px 0; }
+  summary { cursor: pointer; padding: 14px 0; font-weight: 600; font-size: .95rem; }
+  details[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  details > :last-child { margin-bottom: 16px; }
+
+  footer.doc { max-width: 1180px; margin: 0 auto; padding: 32px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+
+<header class="masthead">
+  <div class="masthead-inner">
+    <p class="eyebrow">Callboard<span class="sep">/</span>Product specification<span class="sep">/</span>skeleton</p>
+    <h1>Callboard<span class="thin">One way to build a local MCP server, as a Swift kit and a Rust kit that behave the same</span></h1>
+    <p class="standfirst">
+      Callboard is the plumbing a product needs to be driven by an AI agent over the Model Context Protocol on the
+      machine it runs on. It exists as two kits — one for Swift, one for Rust — that implement one written behaviour,
+      and a checker that holds any built server to it. A product brings its tools; Callboard brings the protocol, the
+      tool contract, the result shape and, for a product whose work happens inside a running app, the guarded channel
+      between the process a host launches and that app.
+    </p>
+    <dl class="meta-row">
+      <div><dt>Version</dt><dd>0.3 — skeleton</dd></div>
+      <div><dt>Date</dt><dd>2026-12-23</dd></div>
+      <div><dt>Status</dt><dd>Draft for design conversation</dd></div>
+      <div><dt>Repo</dt><dd>callboard</dd></div>
+      <div><dt>Language</dt><dd>Swift · Rust</dd></div>
+      <div><dt>Companion</dt><dd><a href="BRAINSTORM.html">BRAINSTORM.html</a></dd></div>
+    </dl>
+  </div>
+</header>
+
+<div class="frame">
+  <nav class="toc" aria-label="Contents">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#s1"><span class="n">1</span><span>What this is</span></a></li>
+      <li><a href="#s2"><span class="n">2</span><span>Principles</span></a></li>
+      <li><a href="#s3"><span class="n">3</span><span>Vocabulary &amp; object model</span></a></li>
+      <li><a href="#s4"><span class="n">4</span><span>Architecture</span></a></li>
+      <li><a href="#s5"><span class="n">5</span><span>Protocol core</span></a></li>
+      <li><a href="#s6"><span class="n">6</span><span>Tools &amp; schemas</span></a></li>
+      <li><a href="#s7"><span class="n">7</span><span>Results &amp; errors</span></a></li>
+      <li><a href="#s8"><span class="n">8</span><span>The app bridge</span></a></li>
+      <li><a href="#s9"><span class="n">9</span><span>The Rust kit</span></a></li>
+      <li><a href="#s10"><span class="n">10</span><span>The checker</span></a></li>
+      <li><a href="#s11"><span class="n">11</span><span>Adoption</span></a></li>
+      <li><a href="#s12"><span class="n">12</span><span>Security &amp; threat model</span></a></li>
+      <li><a href="#s13"><span class="n">13</span><span>Platform matrix &amp; spikes</span></a></li>
+      <li><a href="#s14"><span class="n">14</span><span>Build order</span></a></li>
+      <li><a href="#s15"><span class="n">15</span><span>Decisions &amp; open questions</span></a></li>
+      <li><a href="#s16"><span class="n">16</span><span>Technical requirements &amp; feasibility</span></a></li>
+      <li><a href="#sA"><span class="n">A</span><span>Interface sketch</span></a></li>
+      <li><a href="#sB"><span class="n">B</span><span>Code registry</span></a></li>
+      <li><a href="#sC"><span class="n">C</span><span>What changed</span></a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+<section id="s1">
+  <h2 class="sec"><span class="n">Section 1</span>What this is</h2>
+
+  <p class="lede">
+    Callboard is a kit for building local MCP servers: the part of a product that an agent's host launches and speaks
+    to over standard input and output. <strong>The premise is that the behaviour is written once — here — and every
+    server is held to it by a checker, whichever kit it was built with.</strong>
+  </p>
+  <p>Without a kit, each product grows its own server. The first is written carefully; the second is a copy with the
+  names changed; by the fifth, a fix made in one has not reached the others, two of them disagree about what a failed
+  tool call looks like, and a new protocol revision means the same edit in five places. None of that is visible to the
+  person using the product until a host behaves differently with one server than with another.</p>
+  <p>Callboard inverts this. The protocol, the tool contract and the result shape are one implementation per language,
+  and a product's server is the kit plus a table of tools. A product that does its work inside a running app adds the
+  bridge layer, which carries calls from the launched process to the app over a channel that only the product's own
+  signed code may use. A product that does its work in the launched process leaves that layer out.</p>
+  <p>What falls out: a fix lands once; a new revision is adopted once per language; every product's tools declare the
+  same honest hints; and "does this server behave?" is a command with an exit code, not a review.</p>
+
+  <h3><span class="n">1.1</span>What it is not</h3>
+  <ul>
+    <li><strong>Not a general MCP framework.</strong> It serves local servers over standard input and output for one
+    person on one machine. It has no HTTP transport, no sign-in flows and no client half, because none of its
+    adopters needs them.</li>
+    <li><strong>Not a tool library.</strong> It contains no tool and knows none by name. What a product can do is the
+    product's; Callboard publishes and dispatches whatever table it is handed.</li>
+    <li><strong>Not a permission system.</strong> Whether a call is allowed — a consent prompt, a per-chat rule, a
+    filter — is decided by the product's engine. Callboard carries the refusal to the host in one shape (§7) and
+    guards who may connect (§8); it does not decide what they may do.</li>
+    <li><strong>Not an updater.</strong> It gives a server a way to hand its conversation to a newer build in place
+    (§8.5); fetching and installing that build belongs to whatever updates the product.</li>
+    <li><strong>Not one codebase in two syntaxes.</strong> The two kits share behaviour and fixtures, not source. Each
+    is written the way its language is written.</li>
+  </ul>
+
+  <h3><span class="n">1.2</span>How to read this document</h3>
+  <p>This is a skeleton with the load-bearing walls drawn in. Every part of the design carries
+  one of four chips saying how far it has been thought through and what it still needs:</p>
+  <div class="legend">
+    <div><span class="chip chip-decided">decided</span><span>Settled. Changing it means reopening a decision in §15 and saying why.</span></div>
+    <div><span class="chip chip-proposed">proposed</span><span>The current best design. Detailed enough to build against, not yet argued through.</span></div>
+    <div><span class="chip chip-verify">verify</span><span>Depends on a fact about a library, a platform or a host that a spike (§13) must establish first.</span></div>
+    <div><span class="chip chip-open">open</span><span>A real fork in the road. Listed in §15.2 with what hangs on it.</span></div>
+  </div>
+  <p>Claims about third-party software and about the protocol were checked against their own documentation on the date
+  above. Sources, prior art and the reasoning behind each choice are in the companion document's research
+  log; this document describes the functionality only. Part of what is described already exists in the Swift kit;
+  §4.1 says which parts.</p>
+</section>
+
+<section id="s2">
+  <h2 class="sec"><span class="n">Section 2</span>Principles</h2>
+
+  <h3><span class="n">P1</span>One behaviour, two kits, one checker <span class="chip chip-decided">decided</span></h3>
+  <p>This document is the behaviour. The Swift kit and the Rust kit each implement it, and the checker (§10) is the
+  only judge of whether a server conforms. Where the kits could differ and a host could tell, they do not; everything
+  else depends on this, because a difference a host can see is a bug a person meets.</p>
+
+  <h3><span class="n">P2</span>The kit knows no tool and no product by name <span class="chip chip-decided">decided</span></h3>
+  <p>Every name, path, environment variable, signing identity and tool comes from values the product passes in. This
+  is what lets the repository be public and lets one release serve every adopter without a product-specific branch.</p>
+
+  <h3><span class="n">P3</span>Layers are taken, not imposed <span class="chip chip-decided">decided</span></h3>
+  <p>A product takes the layers it needs: a server that does its own work takes the protocol and tool layers; a
+  product with an app takes the bridge as well. No layer requires the one above it, so adopting the kit never forces a
+  product to change shape.</p>
+
+  <h3><span class="n">P4</span>The schema a tool publishes is the check its arguments pass <span class="chip chip-proposed">proposed</span></h3>
+  <p>A tool's input schema is one value that is both sent to the host and applied to every call before the tool runs.
+  A schema that is only documentation drifts from the code within a release, and the model is then told one thing and
+  refused for another.</p>
+
+  <h3><span class="n">P5</span>A refusal is an answer <span class="chip chip-decided">decided</span></h3>
+  <p>When a tool cannot do what was asked, the host receives a tool result marked as an error, carrying a code, a
+  sentence and a hint the model can act on. Protocol errors are kept for faults in the protocol itself. The model can
+  recover from the first and cannot see the second, so sending a tool failure as a protocol error throws the recovery
+  away.</p>
+
+  <h3><span class="n">P6</span>Every call can be stopped <span class="chip chip-proposed">proposed</span></h3>
+  <p>A call has a deadline and honours cancellation, and a liveness check is answered while a call is running. A host
+  that cannot interrupt a server ends up killing it, and a killed server loses whatever the product was holding.</p>
+
+  <h3><span class="n">P7</span>Standard output carries the protocol and nothing else <span class="chip chip-decided">decided</span></h3>
+  <p>Anything meant for a person goes to standard error, and only when asked for. One stray line on standard output
+  ends the session, and hosts present standard error as a server misbehaving.</p>
+
+  <h3><span class="n">P8</span>The kit stays small enough to read <span class="chip chip-proposed">proposed</span></h3>
+  <p>The Swift kit depends on the platform alone. The Rust kit depends on a JSON library and little else, and needs no
+  asynchronous runtime (§9). A kit that every product links is part of every product's supply chain; the fewer things
+  it brings, the fewer things each product must answer for.</p>
+</section>
+
+<section id="s3">
+  <h2 class="sec"><span class="n">Section 3</span>Vocabulary &amp; object model</h2>
+
+  <p class="lede">The words below are used with exactly these meanings everywhere — in the code,
+  the fixtures and this document.</p>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Term</th><th>What it is</th><th>Runs as</th><th>Holds</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Host</strong></td><td>The agent application that launches a server and speaks MCP to it.</td><td>Someone else's process</td><td>The conversation; the person's trust.</td></tr>
+      <tr><td><strong>Server</strong></td><td>The process a Host launches. It speaks the protocol on standard input and output.</td><td>A command-line executable</td><td>One Session.</td></tr>
+      <tr><td><strong>Engine</strong></td><td>Whatever does a product's work: runs a tool, reads a resource. The protocol layer sees it through one small interface.</td><td>In the Server, or in an App</td><td>The product's state and its permission rules.</td></tr>
+      <tr><td><strong>App</strong></td><td>A product's long-running application, when the Engine lives there.</td><td>A signed application</td><td>The Engine; the Channel's listening end.</td></tr>
+      <tr><td><strong>Bridge</strong></td><td>A Server that has no Engine of its own and relays to an App.</td><td>A signed helper inside the App's bundle</td><td>One Connection; nothing of the product's.</td></tr>
+      <tr><td><strong>Channel</strong></td><td>The local socket between a Bridge and an App.</td><td>A socket file in the product's support folder</td><td>Lines of JSON, one message each.</td></tr>
+      <tr><td><strong>Connection</strong></td><td>One accepted Bridge on the Channel, after the Handshake.</td><td>State in the App</td><td>The Host's name; what the Host last listed.</td></tr>
+      <tr><td><strong>Peer policy</strong></td><td>The rule an App applies to decide whether the process at the other end of the Channel may speak.</td><td>A value the product builds</td><td>A user, a signing requirement, and earlier helper identities.</td></tr>
+      <tr><td><strong>Session</strong></td><td>The protocol state for one Host: the agreed Revision and what has been announced.</td><td>State in the protocol layer</td><td>No product state.</td></tr>
+      <tr><td><strong>Revision</strong></td><td>A dated version of the protocol.</td><td>A string</td><td>—</td></tr>
+      <tr><td><strong>Catalogue</strong></td><td>Everything a Host is told about a product's surface: identity, instructions, tools, resources, prompts.</td><td>Data from the Engine</td><td>A Fingerprint.</td></tr>
+      <tr><td><strong>Tool</strong></td><td>One entry in the Catalogue: a name, a title, a description, an input Schema and Hints.</td><td>A value</td><td>—</td></tr>
+      <tr><td><strong>Schema</strong></td><td>The shape of a Tool's arguments, published and enforced (P4).</td><td>A value</td><td>—</td></tr>
+      <tr><td><strong>Hints</strong></td><td>The four declarations a Tool makes about itself: read-only, destructive, idempotent, open-world.</td><td>A value</td><td>—</td></tr>
+      <tr><td><strong>Envelope</strong></td><td>The one shape every tool answer has, success or refusal (§7.1).</td><td>JSON</td><td>A Code when it is a refusal.</td></tr>
+      <tr><td><strong>Fingerprint</strong></td><td>A short digest of the tool list, used to tell when what a Host listed is no longer what is served.</td><td>A string</td><td>—</td></tr>
+      <tr><td><strong>Hand-over</strong></td><td>A Server replacing itself with a newer build without the Host seeing the conversation end.</td><td>An in-place re-execution</td><td>The Session, carried across.</td></tr>
+      <tr><td><strong>Checker</strong></td><td>The program that drives a built Server and reports whether it behaves as this document says.</td><td>A command-line executable</td><td>The Fixtures.</td></tr>
+      <tr><td><strong>Product value</strong></td><td>The one value from which every product-specific name is derived.</td><td>A value the product builds</td><td>Name, command, environment prefix.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">3.1</span>Relationships</h3>
+  <ul>
+    <li>A <strong>Host</strong> launches one <strong>Server</strong> per conversation; a Server has exactly one <strong>Session</strong>.</li>
+    <li>A <strong>Server</strong> has exactly one <strong>Engine</strong> behind it: its own, or an <strong>App</strong>'s reached as a <strong>Bridge</strong>.</li>
+    <li>An <strong>App</strong> has one <strong>Channel</strong>, one <strong>Peer policy</strong>, and many <strong>Connections</strong>.</li>
+    <li>An <strong>Engine</strong> has one <strong>Catalogue</strong>; a Catalogue has many <strong>Tools</strong> and one <strong>Fingerprint</strong>.</li>
+    <li>A <strong>Tool</strong> has exactly one <strong>Schema</strong> and one set of <strong>Hints</strong>; every call to it yields one <strong>Envelope</strong>.</li>
+  </ul>
+</section>
+
+<section id="s4">
+  <h2 class="sec"><span class="n">Section 4</span>Architecture</h2>
+
+  <p class="lede">A Host always meets the same thing: a process speaking the protocol on its standard streams. What
+  differs between products is only where the Engine is, and the kit is layered so that difference is one layer.</p>
+
+  <figure>
+    <div class="figwrap">
+      <svg viewBox="0 0 900 380" role="img" aria-label="A host launches a server over standard input and output. In the first shape the server contains the protocol layer, the tool layer and the product's engine in one process. In the second shape the launched process is a bridge holding only the protocol relay, connected by a guarded channel to an app that holds the tool layer and the engine. A checker can take the host's place in front of either.">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+          <marker id="arm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mint)"/></marker>
+        </defs>
+        <text x="20" y="24" font-size="10.5" letter-spacing="1.5" fill="var(--muted)">WHO SPEAKS</text>
+        <rect x="20" y="40" width="150" height="56" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="95" y="64" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">Host</text>
+        <text x="95" y="80" text-anchor="middle" font-size="10.5" fill="var(--muted)">an agent application</text>
+        <rect x="20" y="236" width="150" height="56" rx="5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 3"/>
+        <text x="95" y="260" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">Checker</text>
+        <text x="95" y="276" text-anchor="middle" font-size="10.5" fill="var(--muted)">takes the Host's place</text>
+
+        <text x="262" y="24" font-size="10.5" letter-spacing="1.5" fill="var(--muted)">SHAPE ONE · THE SERVER DOES THE WORK</text>
+        <rect x="262" y="40" width="618" height="96" rx="8" fill="none" stroke="var(--mint)" stroke-width="1.8"/>
+        <text x="278" y="62" font-size="13" font-weight="600" fill="currentColor">Server</text>
+        <text x="332" y="62" font-size="10.5" fill="var(--muted)">one process</text>
+        <rect x="278" y="74" width="180" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="368" y="95" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Protocol layer</text>
+        <text x="368" y="110" text-anchor="middle" font-size="9.5" fill="var(--muted)">Session · Revisions · §5</text>
+        <rect x="478" y="74" width="180" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="568" y="95" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Tool layer</text>
+        <text x="568" y="110" text-anchor="middle" font-size="9.5" fill="var(--muted)">Schema · Hints · Envelope · §6–7</text>
+        <rect x="678" y="74" width="186" height="48" rx="5" fill="var(--surface-2)" stroke="currentColor" stroke-width="1.2"/>
+        <text x="771" y="95" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Engine</text>
+        <text x="771" y="110" text-anchor="middle" font-size="9.5" fill="var(--muted)">the product's own code</text>
+        <line x1="458" y1="98" x2="476" y2="98" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+        <line x1="658" y1="98" x2="676" y2="98" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+
+        <text x="262" y="176" font-size="10.5" letter-spacing="1.5" fill="var(--muted)">SHAPE TWO · THE WORK HAPPENS IN AN APP</text>
+        <rect x="262" y="192" width="212" height="126" rx="8" fill="none" stroke="var(--mint)" stroke-width="1.8"/>
+        <text x="278" y="214" font-size="13" font-weight="600" fill="currentColor">Bridge</text>
+        <text x="330" y="214" font-size="10.5" fill="var(--muted)">signed helper</text>
+        <rect x="278" y="228" width="180" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="368" y="249" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Relay</text>
+        <text x="368" y="264" text-anchor="middle" font-size="9.5" fill="var(--muted)">launch · reconnect · hand-over</text>
+        <text x="368" y="300" text-anchor="middle" font-size="9.5" fill="var(--muted)">holds nothing of the product's</text>
+
+        <line x1="476" y1="252" x2="556" y2="252" stroke="var(--copper)" stroke-width="1.6" marker-end="url(#ar)" marker-start="url(#ar)"/>
+        <text x="516" y="240" text-anchor="middle" font-size="9.5" fill="var(--copper)">Channel</text>
+        <text x="516" y="270" text-anchor="middle" font-size="9.5" fill="var(--muted)">Peer policy</text>
+        <text x="516" y="283" text-anchor="middle" font-size="9.5" fill="var(--muted)">Handshake</text>
+
+        <rect x="560" y="192" width="320" height="126" rx="8" fill="none" stroke="var(--mint)" stroke-width="1.8"/>
+        <text x="576" y="214" font-size="13" font-weight="600" fill="currentColor">App</text>
+        <text x="610" y="214" font-size="10.5" fill="var(--muted)">long-running, signed</text>
+        <rect x="576" y="228" width="140" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="646" y="249" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Protocol + tools</text>
+        <text x="646" y="264" text-anchor="middle" font-size="9.5" fill="var(--muted)">one Session per Connection</text>
+        <rect x="732" y="228" width="132" height="48" rx="5" fill="var(--surface-2)" stroke="currentColor" stroke-width="1.2"/>
+        <text x="798" y="249" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Engine</text>
+        <text x="798" y="264" text-anchor="middle" font-size="9.5" fill="var(--muted)">state · consent</text>
+        <line x1="716" y1="252" x2="730" y2="252" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+        <text x="720" y="300" text-anchor="middle" font-size="9.5" fill="var(--muted)">many Connections, one Engine</text>
+
+        <path d="M170 68 H216 V88 H258" fill="none" stroke="var(--mint)" stroke-width="1.6" marker-end="url(#arm)"/>
+        <path d="M216 88 V252 H258" fill="none" stroke="var(--mint)" stroke-width="1.6" marker-end="url(#arm)"/>
+        <text x="216" y="58" text-anchor="middle" font-size="9.5" fill="var(--mint)">stdin · stdout</text>
+        <line x1="170" y1="264" x2="214" y2="264" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 3"/>
+
+        <text x="450" y="362" text-anchor="middle" font-size="10.5" fill="var(--muted)">The Host cannot tell the two shapes apart, and the same Checker runs against both.</text>
+      </svg>
+    </div>
+    <figcaption><b>Figure 1 — Two shapes behind one front.</b> The shaded boxes are the only code a product writes.
+    In the second shape the protocol and tool layers move into the App, and the launched process shrinks to a relay
+    that holds no product state — which is why the Channel, drawn in the warning colour, is the boundary the security
+    section is about. The Checker stands where the Host stands, so it proves the behaviour a Host would meet.</figcaption>
+  </figure>
+
+  <h3><span class="n">4.1</span>Component layout <span class="chip chip-proposed">proposed</span></h3>
+  <p>The Swift kit's first three modules exist and are in use; their names and public surface do not change. The two
+  below them are new and are filled from code that already runs in adopters (§11).</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Component</th><th>Kind</th><th>Responsibility</th><th>Depends on</th><th>State</th></tr></thead>
+    <tbody>
+      <tr><td><code>CallboardJSON</code></td><td>Swift module</td><td>A JSON value with keys kept in order; parser and writer.</td><td>—</td><td><span class="ok">exists</span></td></tr>
+      <tr><td><code>CallboardTransport</code></td><td>Swift module</td><td>Local sockets, line framing, support paths, the Product value, a project lock.</td><td>JSON</td><td><span class="ok">exists</span></td></tr>
+      <tr><td><code>CallboardMCP</code></td><td>Swift module</td><td>The protocol layer (§5), the stdio loop, the Engine interface, a remote Engine over a socket, installation into Hosts' configuration.</td><td>Transport · JSON</td><td><span class="ok">exists</span>; extended by §5</td></tr>
+      <tr><td><code>CallboardTools</code></td><td>Swift module</td><td>The tool layer: Schema, Hints, Tool, typed argument access, Envelope, output limits (§6–7).</td><td>JSON</td><td><span class="warn">new</span></td></tr>
+      <tr><td><code>CallboardBridge</code></td><td>Swift module</td><td>The bridge layer: Peer policy, Handshake, relay, App launch, stale-list detection, hand-over hook (§8).</td><td>MCP · Transport</td><td><span class="warn">new</span></td></tr>
+      <tr><td><code>callboard</code></td><td>Rust crate</td><td>Protocol and tool layers for a Server that does its own work, plus path confinement (§9).</td><td>A JSON library</td><td><span class="ok">first version</span>; §9.5 says what it lacks</td></tr>
+      <tr><td><code>callboard-check</code></td><td>Executable</td><td>The Checker (§10).</td><td>—</td><td><span class="warn">new</span></td></tr>
+      <tr><td><code>fixtures/</code></td><td>Data</td><td>Request and reply transcripts both kits' tests and the Checker read.</td><td>—</td><td><span class="ok">exists</span>; extended</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="note"><span class="label">Why the tool layer is its own module</span>
+    <p>The protocol layer already treats the Catalogue as data and knows no tool. Keeping Schema and Envelope out of it
+    means a product may use the protocol layer with a tool model of its own, and a product's core may depend on the
+    tool layer without linking any socket or stdio code. The layer boundary is P3 made concrete.</p></div>
+
+  <h3><span class="n">4.2</span>Process model <span class="chip chip-decided">decided</span></h3>
+  <ul>
+    <li><strong>One Server per conversation.</strong> A Host launches a fresh process; the kit never shares one Server between Hosts.</li>
+    <li><strong>A Server ends when its input ends.</strong> End of standard input, the parent's exit, or a termination signal all end the Server cleanly. Nothing else does: a Server never exits on its own while a Host is attached (§5.6).</li>
+    <li><strong>An App outlives its Bridges.</strong> Bridges come and go with conversations; the App and its Engine persist, and a Bridge that finds no App starts one (§8.3).</li>
+  </ul>
+</section>
+
+<section id="s5">
+  <h2 class="sec"><span class="n">Section 5</span>Protocol core</h2>
+
+  <p class="lede">The protocol layer turns lines of JSON-RPC into calls on an Engine and back. It is the same in both
+  kits, and it is where a new Revision is adopted — once per kit, for every product.</p>
+
+  <h3><span class="n">5.1</span>Revisions <span class="chip chip-proposed">proposed</span></h3>
+  <p>The kit speaks five Revisions and prefers the newest.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Revision</th><th>Shape</th><th>How it is agreed</th></tr></thead>
+    <tbody>
+      <tr><td class="num">2026-07-28</td><td>Stateless: no opening exchange; every request names its Revision and client in its metadata.</td><td>Per request. A request naming a Revision the kit does not speak is refused with the supported list.</td></tr>
+      <tr><td class="num">2025-11-25</td><td rowspan="4">Sessioned: an <code>initialize</code> exchange agrees the Revision for the Session.</td><td rowspan="4">The Host asks for one. If the kit speaks it, it answers with the same; otherwise with the newest it speaks.</td></tr>
+      <tr><td class="num">2025-06-18</td></tr>
+      <tr><td class="num">2025-03-26</td></tr>
+      <tr><td class="num">2024-11-05</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul>
+    <li><strong>Mode is read from the request.</strong> A request carrying the stateless metadata is handled statelessly; anything else is handled under the Session. A Host never has to be told which the Server prefers.</li>
+    <li><strong>Discovery is always answered.</strong> <code>server/discover</code> returns the supported Revisions, the capabilities and the instructions, in either mode.</li>
+    <li><strong>Use before <code>initialize</code> is tolerated.</strong> A sessioned request that arrives before the opening exchange is answered under the newest sessioned Revision. Hosts differ on ordering, and refusing costs a person a working tool. <span class="chip chip-verify">verify</span> S4 confirms no Host depends on a refusal.</li>
+  </ul>
+
+  <h3><span class="n">5.2</span>Methods <span class="chip chip-proposed">proposed</span></h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Method</th><th>Behaviour</th><th>Served from</th></tr></thead>
+    <tbody>
+      <tr><td><code>initialize</code></td><td>Agrees the Revision; returns identity, capabilities and instructions. Answered even when no Engine is reachable, so a Host never sees a Server fail to start.</td><td>Catalogue</td></tr>
+      <tr><td><code>server/discover</code></td><td>As §5.1.</td><td>Catalogue</td></tr>
+      <tr><td><code>ping</code></td><td>Answered at once, in both modes, while a call is running (P6).</td><td>The layer itself</td></tr>
+      <tr><td><code>tools/list</code></td><td>The Tools, each with title, description, input Schema and Hints.</td><td>Catalogue</td></tr>
+      <tr><td><code>tools/call</code></td><td>Validates the arguments against the Schema (P4), runs the Tool, returns the Envelope as §7.</td><td>Engine</td></tr>
+      <tr><td><code>resources/list</code> · <code>templates/list</code> · <code>read</code></td><td>Published and read when the Catalogue declares resources; otherwise the capability is not advertised.</td><td>Engine</td></tr>
+      <tr><td><code>resources/subscribe</code> · <code>unsubscribe</code></td><td>Change notices, without duplicates, sent between calls.</td><td>Engine</td></tr>
+      <tr><td><code>prompts/list</code> · <code>get</code></td><td>As resources: advertised only when declared.</td><td>Engine</td></tr>
+      <tr><td><code>notifications/cancelled</code></td><td>Stops the named call (§5.4). No reply is sent for a cancelled call.</td><td>The layer itself</td></tr>
+      <tr><td><code>notifications/tools/list_changed</code></td><td>Sent when the Fingerprint a Host listed is no longer the one served (§8.4).</td><td>The layer itself</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul>
+    <li><strong>Capabilities are derived, never declared by hand.</strong> A capability is advertised when, and only when, the Catalogue has something behind it. A Server cannot claim logging, prompts or resources it does not serve.</li>
+    <li><strong>Product methods are namespaced.</strong> A product may add methods under its own command name for its own command-line use; a Host's Connection is refused them.</li>
+  </ul>
+
+  <h3><span class="n">5.3</span>Faults in the protocol <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>A line that is not JSON</strong> is answered with a parse error and a null identifier, and the Session continues.</li>
+    <li><strong>JSON that is not a request</strong> — including an array of requests — is answered with an invalid-request error. Batches are not supported in any Revision. <span class="chip chip-open">open</span> Q6.</li>
+    <li><strong>A request with no identifier</strong> is a notification: it is never answered, and a method that would do work is not run.</li>
+    <li><strong>An unknown method</strong> is answered with method-not-found.</li>
+    <li><strong>A line beyond the size limit</strong> is answered with a parse error; the limit is a setting with a default in §16.3.</li>
+    <li><strong>A fault inside the kit</strong> is caught and answered as an internal error; one bad call never ends the Session.</li>
+  </ul>
+
+  <h3><span class="n">5.4</span>Order, cancellation and deadlines <span class="chip chip-proposed">proposed</span></h3>
+  <div class="block">
+    <h4>How calls run <span class="chip chip-proposed">proposed</span></h4>
+    <dl>
+      <dt>Reading</dt><dd>The reader never waits on a call. It reads the next line while a call runs, which is what lets <code>ping</code> and cancellation arrive.</dd>
+      <dt>Order</dt><dd>A product chooses one of two modes when it builds its Server: <em>in turn</em>, where calls run one at a time in arrival order, or <em>together</em>, where up to a set number run at once and replies leave as they finish. <span class="chip chip-open">open</span> Q5 — which is the default.</dd>
+      <dt>Cancellation</dt><dd>A cancelled call is signalled to stop through the language's own mechanism, and its reply is dropped. Anything queued for delivery with that reply — pending events, say — stays queued for the next one.</dd>
+      <dt>Deadline</dt><dd>Every call has a deadline. When it passes, the Host receives a refusal with a timeout Code and the call is cancelled as above.</dd>
+      <dt>A tool that does not stop</dt><dd>Cancelling asks; it cannot compel. In turn, no tool is started beside one that has passed its deadline and not yet returned: the next call waits for it, up to its own deadline, and is then refused with a busy Code without having run. A product whose tools share state can therefore rely on one at a time.</dd>
+      <dt>Disconnect</dt><dd>When the Host closes its end, calls in flight are given a short, bounded time to finish and reply; whatever is still running is then cancelled, and the Server ends either way.</dd>
+    </dl>
+  </div>
+
+  <h3><span class="n">5.5</span>Instructions and identity <span class="chip chip-decided">decided</span></h3>
+  <p>The Catalogue supplies the server name, version and instructions. Because Hosts often drop a server's
+  instructions, a product may ask the kit to end every tool description with the product's name and version; the kit
+  adds nothing to a description otherwise.</p>
+
+  <h3><span class="n">5.6</span>What the layer never does</h3>
+  <ul>
+    <li><strong>Never exits while attached.</strong> No idle timer ends a Server whose input is still open.</li>
+    <li><strong>Never rewrites an Envelope.</strong> What the Engine answered reaches the Host with its keys in the Engine's order.</li>
+    <li><strong>Never writes to standard output</strong> outside a protocol reply (P7).</li>
+  </ul>
+</section>
+
+<section id="s6">
+  <h2 class="sec"><span class="n">Section 6</span>Tools &amp; schemas</h2>
+
+  <p class="lede">A product's surface is a table of Tools. The tool layer makes each row say enough for a Host to
+  decide how to treat it and for the kit to refuse a malformed call before the product's code runs.</p>
+
+  <h3><span class="n">6.1</span>What a Tool declares <span class="chip chip-proposed">proposed</span></h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Field</th><th>Rule</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Name</strong></td><td>Prefixed with the product's command, so two products' tools never collide in one Host. The kit refuses to build a table that breaks this, unless the product says its names are already published and keeps them. <span class="chip chip-open">open</span> Q8.</td></tr>
+      <tr><td><strong>Title</strong></td><td>A few words a person reads in a consent prompt. Required.</td></tr>
+      <tr><td><strong>Description</strong></td><td>What the tool does and what it costs, written for the model. Required.</td></tr>
+      <tr><td><strong>Input Schema</strong></td><td>Required, and enforced (§6.3).</td></tr>
+      <tr><td><strong>Hints</strong></td><td>All four, stated. There is no default: a Tool that does not say whether it is read-only cannot be built.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">6.2</span>Hints <span class="chip chip-decided">decided</span></h3>
+  <p>Hosts use Hints to decide what to run without asking. The kit names the common combinations so that a product
+  picks a meaning and not four booleans.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Named kind</th><th>Read-only</th><th>Destructive</th><th>Idempotent</th><th>Open-world</th><th>For</th></tr></thead>
+    <tbody>
+      <tr><td><code>read</code></td><td>yes</td><td>no</td><td>yes</td><td>no</td><td>Looking at the product's own state.</td></tr>
+      <tr><td><code>readWorld</code></td><td>yes</td><td>no</td><td>yes</td><td>yes</td><td>Looking at something outside it: a web page, a message from someone else.</td></tr>
+      <tr><td><code>change</code></td><td>no</td><td>no</td><td>no</td><td>no</td><td>Altering the product's own state, recoverably.</td></tr>
+      <tr><td><code>act</code></td><td>no</td><td>no</td><td>no</td><td>yes</td><td>Doing something in the world: a click, a send.</td></tr>
+      <tr><td><code>destroy</code></td><td>no</td><td>yes</td><td>no</td><td>no</td><td>Anything that cannot be taken back.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="note warn"><span class="label">A hint is a promise the product must keep</span>
+    <p>A Tool declared <code>read</code> that can, by any path, change state is a defect in the product, not a matter
+    of documentation: a Host may run it unasked. The kit cannot prove the promise, but the Checker tests it where the
+    product supplies a probe (§10.2).</p></div>
+
+  <h3><span class="n">6.3</span>Schema <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>A deliberate subset.</strong> String (with enumeration and pattern), integer and number (with bounds), boolean, array (with length bounds), object, one-of, structure (an object or an array of any shape, for a document the tool reads itself), and any. Nothing a Host is known to mishandle.</li>
+    <li><strong>Objects are closed.</strong> A property the Schema does not name is refused. A misspelt argument is reported, not ignored.</li>
+    <li><strong>Types are exact.</strong> A boolean is not a number and a number is not a boolean, whatever the JSON library underneath would allow.</li>
+    <li><strong>One problem, with its path.</strong> A failed check is a refusal naming the first problem and where it is: <code>arguments.items[2].url: expected a string</code>.</li>
+    <li><strong>Published as Hosts accept it.</strong> The emitted schema carries no boolean sub-schemas, dialect markers or annotation-only keywords, so the strictest Host accepts it. This is a property of the emitter, never a rewrite of a product's property names.</li>
+  </ul>
+
+  <h3><span class="n">6.4</span>Typed arguments <span class="chip chip-proposed">proposed</span></h3>
+  <p>A tool's code reads its arguments through accessors that return a typed value or raise the same refusal the
+  Schema check would. Arguments that are not an object are refused, not treated as empty.</p>
+
+  <h3><span class="n">6.5</span>Catalogue and Fingerprint <span class="chip chip-proposed">proposed</span></h3>
+  <p>The Catalogue is built once from the table and served as data. Its Fingerprint is a digest of the tool list as
+  published. A Tool may be left out of the Catalogue when the machine cannot run it; the Fingerprint then differs, and
+  a Host that listed the fuller table is told the list changed.</p>
+</section>
+
+<section id="s7">
+  <h2 class="sec"><span class="n">Section 7</span>Results &amp; errors</h2>
+
+  <p class="lede">Every tool call ends in one shape, and there is exactly one rule for which kind of error a failure
+  becomes. This section is the part of the behaviour adopters most often disagreed on before the kit.</p>
+
+  <h3><span class="n">7.1</span>The Envelope <span class="chip chip-decided">decided</span></h3>
+<pre>{ "ok": true,  <i>…the tool's own fields, in the tool's order…</i> }
+
+{ "ok": false,
+  "code":  "E_NOT_FOUND",            <i>; a stable word a program can match — Appendix B</i>
+  "error": "No tab t7 in this session.",   <i>; one sentence, for the model</i>
+  <b>"hint"</b>:  "List tabs to see which are open." }   <i>; what to do next; may be empty</i></pre>
+  <ul>
+    <li><strong>Sent twice, on purpose.</strong> The Envelope travels as structured content and as text, because Hosts differ in which they pass to the model.</li>
+    <li><strong>A refusal sets the error mark.</strong> <code>ok: false</code> always arrives as a tool result marked as an error; nothing else does.</li>
+    <li><strong>Warnings ride on success.</strong> A result that was cut short or partly done is still <code>ok: true</code>, with a <code>warnings</code> list of Codes beginning <code>W_</code>.</li>
+    <li><strong>A product's own fields.</strong> <span class="chip chip-proposed">proposed</span> A tool may answer in fields of its own on failure too — a list of diagnostics, say — and may give the text a Host shows instead of having its fields printed. <code>ok</code> stays the kit's and stays first, and the error mark still follows it. <span class="chip chip-open">open</span> Q9 — whether this is a way in for existing products or a permanent part of the contract.</li>
+    <li><strong>Images are blocks.</strong> Image data an Engine returns is lifted out of the text into an image block of its own.</li>
+  </ul>
+
+  <h3><span class="n">7.2</span>Which error is which <span class="chip chip-decided">decided</span></h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>What happened</th><th>The Host receives</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>The tool ran and could not do it.</td><td>A refusal Envelope.</td><td>The model can read it and try something else (P5).</td></tr>
+      <tr><td>The arguments failed the Schema.</td><td>A refusal Envelope, Code <code>E_INVALID_ARGUMENTS</code>.</td><td>The model wrote the arguments; it is the one who can fix them.</td></tr>
+      <tr><td>The person declined, or a rule forbade it.</td><td>A refusal Envelope with the product's Code.</td><td>A refusal is an answer.</td></tr>
+      <tr><td>The Engine is unreachable.</td><td>A refusal Envelope, Code <code>E_ENGINE_GONE</code>, for a tool call; a protocol error for anything else.</td><td>Each method is answered in its own shape (§8.3).</td></tr>
+      <tr><td>The tool name is not in the Catalogue.</td><td>A protocol error, invalid parameters.</td><td>The protocol defines this as a protocol fault.</td></tr>
+      <tr><td>A resource or prompt does not exist.</td><td>A protocol error, invalid parameters.</td><td>Those methods have no result shape that can carry a refusal.</td></tr>
+      <tr><td>The request itself was malformed.</td><td>A protocol error, as §5.3.</td><td>—</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">7.3</span>Large output <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>A reply has a size limit.</strong> Text beyond it is cut at the limit, the whole is written to a file in the product's exports folder, and the result carries <code>W_OUTPUT_TRUNCATED</code> with the path.</li>
+    <li><strong>Bytes are returned as paths.</strong> A tool that produces a document, a download or a recording returns where it wrote it and a summary, never the bytes.</li>
+    <li><strong>Images are bounded.</strong> An image block has a size limit of its own; beyond it the image is written to a file and its path returned.</li>
+  </ul>
+
+  <h3><span class="n">7.4</span>Content from outside <span class="chip chip-proposed">proposed</span></h3>
+  <p>Text a product did not write — a web page, a message, a file's contents — is returned inside a marked fence that
+  says it is data, and any imitation of the fence inside that text is defused before it is wrapped. The tool layer
+  provides the fence; a product applies it to the fields that carry outside text.</p>
+</section>
+
+<section id="s8">
+  <h2 class="sec"><span class="n">Section 8</span>The app bridge</h2>
+
+  <p class="lede">When a product's Engine lives in an App, the process a Host launches is a Bridge: it holds no
+  product state and relays every line to the App. This layer is what makes that relay safe to leave running on a
+  person's machine, and invisible when the App restarts or updates.</p>
+
+  <figure>
+    <div class="figwrap">
+      <svg viewBox="0 0 900 400" role="img" aria-label="A sequence across four lanes: Host, Bridge, Channel and App. The Host launches the Bridge; the Bridge finds no App and starts one; the Bridge connects and the App checks the peer before reading anything; hello and welcome are exchanged carrying the version and the tool list fingerprint; calls are then relayed; when the App is replaced by a newer build the Bridge reconnects, compares fingerprints and tells the Host the tool list changed.">
+        <defs>
+          <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+          <marker id="arm2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mint)"/></marker>
+          <marker id="arw2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--copper)"/></marker>
+        </defs>
+        <text x="110" y="26" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">Host</text>
+        <text x="340" y="26" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">Bridge</text>
+        <text x="780" y="26" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">App</text>
+        <line x1="110" y1="38" x2="110" y2="352" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"/>
+        <line x1="340" y1="38" x2="340" y2="352" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"/>
+        <line x1="780" y1="38" x2="780" y2="352" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"/>
+
+        <line x1="110" y1="64" x2="336" y2="64" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <text x="223" y="56" text-anchor="middle" font-size="11" fill="currentColor">launches · first request</text>
+
+        <line x1="340" y1="100" x2="776" y2="100" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#ar2)"/>
+        <text x="560" y="92" text-anchor="middle" font-size="11" fill="currentColor">no Channel yet: start the App, wait</text>
+
+        <line x1="340" y1="138" x2="776" y2="138" stroke="var(--copper)" stroke-width="1.6" marker-end="url(#arw2)"/>
+        <text x="560" y="130" text-anchor="middle" font-size="11" fill="var(--copper)">connect</text>
+        <text x="792" y="134" font-size="9.5" fill="var(--copper)">Peer policy:</text>
+        <text x="792" y="147" font-size="9.5" fill="var(--copper)">checked first</text>
+
+        <line x1="340" y1="176" x2="776" y2="176" stroke="var(--mint)" stroke-width="1.6" marker-end="url(#arm2)"/>
+        <text x="560" y="168" text-anchor="middle" font-size="11" fill="var(--mint)">hello · version · Host name · Fingerprint listed</text>
+        <line x1="776" y1="206" x2="344" y2="206" stroke="var(--mint)" stroke-width="1.6" marker-end="url(#arm2)"/>
+        <text x="560" y="198" text-anchor="middle" font-size="11" fill="var(--mint)">welcome · Connection · Fingerprint served</text>
+
+        <line x1="110" y1="244" x2="336" y2="244" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)" marker-start="url(#ar2)"/>
+        <line x1="344" y1="244" x2="776" y2="244" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)" marker-start="url(#ar2)"/>
+        <text x="223" y="236" text-anchor="middle" font-size="11" fill="currentColor">requests · replies</text>
+        <text x="560" y="236" text-anchor="middle" font-size="11" fill="currentColor">relayed line for line</text>
+
+        <rect x="700" y="266" width="160" height="26" rx="4" fill="var(--surface-2)" stroke="currentColor" stroke-width="1"/>
+        <text x="780" y="283" text-anchor="middle" font-size="10.5" fill="currentColor">App replaced by a newer build</text>
+
+        <line x1="340" y1="318" x2="776" y2="318" stroke="var(--mint)" stroke-width="1.6" marker-end="url(#arm2)" marker-start="url(#arm2)"/>
+        <text x="560" y="310" text-anchor="middle" font-size="11" fill="var(--mint)">reconnect · hello · welcome with a different Fingerprint</text>
+        <line x1="336" y1="344" x2="114" y2="344" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <text x="223" y="336" text-anchor="middle" font-size="11" fill="currentColor">the tool list changed</text>
+
+        <text x="450" y="386" text-anchor="middle" font-size="10.5" fill="var(--muted)">The Host's conversation survives the App starting late, restarting, and updating.</text>
+      </svg>
+    </div>
+    <figcaption><b>Figure 2 — A Bridge's life.</b> The step in the warning colour happens before the App reads a single
+    byte the peer sent: who is connecting is settled by the operating system's account of the process, not by anything
+    the process says. The Fingerprint travels in both directions so that a Host holding yesterday's tool list is told,
+    once, that it is stale.</figcaption>
+  </figure>
+
+  <h3><span class="n">8.1</span>The Channel <span class="chip chip-decided">decided</span></h3>
+  <ul>
+    <li><strong>A socket file only its owner can open,</strong> in a folder only its owner can enter, under the product's support folder.</li>
+    <li><strong>One JSON message per line,</strong> with a size limit per line.</li>
+    <li><strong>Overrides are for development.</strong> Environment variables that move the Channel are honoured in a development build and ignored in a released one. A Host's configuration must not be able to point a released helper at another socket.</li>
+  </ul>
+
+  <h3><span class="n">8.2</span>Peer policy <span class="chip chip-proposed">proposed</span></h3>
+  <div class="block">
+    <h4>Who may speak on the Channel <span class="chip chip-proposed">proposed</span></h4>
+    <dl>
+      <dt>Same user</dt><dd>A peer running as another user is never answered. This is the floor, and the whole policy in a development build.</dd>
+      <dt>Signed code</dt><dd>In a released build the peer must also satisfy a signing requirement the product supplies: its helper's identifier and its own signing team. The kit holds no identifier and no team; both are parameters (P2).</dd>
+      <dt>Earlier helpers</dt><dd>A helper started before an update is still running the old code after its file is replaced. The policy accepts it when the operating system vouches that the running code is one of the helper builds the product has released, which the product lists.</dd>
+      <dt>Verdict</dt><dd>Allowed, allowed as a running earlier helper, another user, or refused with the system's reason. A refusal is logged for the person and the peer is sent one refusal line and closed.</dd>
+    </dl>
+  </div>
+  <div class="note"><span class="label">Why a same-user check is not enough</span>
+    <p>Everything a person runs, runs as that person. A Channel that accepts any process of the same user gives every
+    script, plug-in and downloaded tool on the machine the product's full surface, including whatever the App is signed
+    in to. The signing requirement narrows that to code the product's maker shipped.</p></div>
+
+  <h3><span class="n">8.3</span>Handshake and relay <span class="chip chip-proposed">proposed</span></h3>
+  <ol>
+    <li>The Bridge reads the Host's first line and takes the Host's name from it.</li>
+    <li>If no App is listening, the Bridge starts it without bringing it to the front and waits a bounded time for the Channel.</li>
+    <li>The Bridge sends <strong>hello</strong>: its version, the Host's name, the Fingerprint its Host last listed if any, and a role when it is the product's own command line.</li>
+    <li>The App answers <strong>welcome</strong> with its version, a Connection handle and the Fingerprint it serves — or <strong>refused</strong>, with a Code, a sentence and a hint. A difference in major version is refused.</li>
+    <li>Thereafter each line from the Host goes to the App and each line from the App to the Host, unchanged.</li>
+  </ol>
+  <ul>
+    <li><strong>A failure is answered in the shape of what was asked.</strong> If the App cannot be reached, a tool call receives a refusal Envelope; an <code>initialize</code>, a listing or any other request receives a protocol error. A Bridge never answers a listing with a tool result.</li>
+    <li><strong>The Bridge reconnects.</strong> A lost Channel is re-established on the next request, with a fresh Handshake; the Host sees at most one refused call.</li>
+    <li><strong>Roles bound the product's own methods.</strong> Methods meant for the product's command line (§5.2) are served only to a Connection whose hello carried that role.</li>
+    <li><strong>End of input is honoured, with patience.</strong> When the Host closes its end, the Bridge waits a bounded time for replies in flight and then exits.</li>
+  </ul>
+
+  <h3><span class="n">8.4</span>A stale tool list <span class="chip chip-proposed">proposed</span></h3>
+  <p>The Bridge remembers the Fingerprint its Host listed. When a welcome carries a different one — the App was
+  updated, or a Tool became unavailable — the Bridge sends the Host one list-changed notice. A Host that never listed
+  is sent nothing.</p>
+
+  <h3><span class="n">8.5</span>Hand-over <span class="chip chip-proposed">proposed</span></h3>
+  <p>When a Server's own executable has been replaced by a newer build, it may re-execute as that build between
+  requests, keeping its standard streams, so the Host's conversation continues. The kit provides the moment and the
+  state to carry — the Session, and for a Bridge the listed Fingerprint — and the notice to the Host afterwards.
+  Deciding that a newer build is present is the updater's business. <span class="chip chip-open">open</span> Q7.</p>
+
+  <h3><span class="n">8.6</span>What the bridge does not do</h3>
+  <ul>
+    <li><strong>It does not decide permission.</strong> It settles who may connect; what a Connection may do is the Engine's.</li>
+    <li><strong>It does not hold product state.</strong> A Bridge can be killed at any time and nothing is lost but the calls in flight.</li>
+    <li><strong>It does not cross machines.</strong> The Channel is a local socket and stays one.</li>
+  </ul>
+</section>
+
+<section id="s9">
+  <h2 class="sec"><span class="n">Section 9</span>The Rust kit</h2>
+
+  <p class="lede">The Rust kit is the same behaviour for Servers written in Rust. Its adopters all do their own work
+  in the launched process, so it carries the protocol and tool layers and not the bridge.</p>
+
+  <h3><span class="n">9.1</span>Shape <span class="chip chip-decided">decided</span></h3>
+  <p>The kit is its own implementation of §5–§7, not a layer over another SDK (D9): a synchronous core that reads
+  lines on one thread and runs each call on another, with no asynchronous runtime of its own. A product that already
+  has a runtime runs its tools on it; a product that has none does not acquire one. S2 remains the test of whether
+  the choice holds once a real Server has moved.</p>
+  <div class="note"><span class="label">Why not build on the official SDK</span>
+    <p>The official SDK is capable and maintained, and two adopters use it today. But it moves at its own pace — it
+    has reached its third major version since the oldest of these Servers adopted it — it brings an asynchronous
+    runtime to a product that is otherwise synchronous, and its choices about error mapping and schema output are its
+    own, so P1 would hold only where the kit overrode it. The cost of the decision is real: the kit must follow each
+    Revision itself, in two languages. The brainstorm sets out both sides.</p></div>
+
+  <h3><span class="n">9.2</span>Tools <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>A table, as in the Swift kit.</strong> A product registers Tools — name, title, description, Hints, Schema, and a function from arguments to an Envelope — and the kit builds the Catalogue.</li>
+    <li><strong>Schemas may be derived.</strong> A Schema may be written with the kit's builder or derived from an argument type; either way the emitted form obeys §6.3 and the same value is enforced. <span class="chip chip-open">open</span> Q4.</li>
+    <li><strong>An existing operation table may be adapted.</strong> A product that already describes its operations as data registers them through an adapter and does not restate them.</li>
+  </ul>
+
+  <h3><span class="n">9.3</span>Confinement <span class="chip chip-proposed">proposed</span></h3>
+  <p>A Server that takes paths from a model must keep them inside a root. The kit provides one function for this and
+  the tool layer provides a Schema kind that applies it, so a path argument is confined by being declared.</p>
+  <ul>
+    <li><strong>Relative only.</strong> An absolute path, a parent component, or a path that resolves through a link to somewhere outside the root is refused with <code>E_PATH_OUTSIDE_ROOT</code>.</li>
+    <li><strong>Resolved, then checked.</strong> The check is made on the resolved path, and the resolved path is what the tool receives; a tool never joins the raw argument to the root itself.</li>
+    <li><strong>Roots are named.</strong> A product may have more than one root — a project, an allow-list — and a path argument names which it is confined to.</li>
+  </ul>
+  <div class="note warn"><span class="label">Confinement covers arguments, not side doors</span>
+    <p>A tool that executes a language of its own — a query language, a script — can reach paths through that language
+    that never pass through an argument. Such a product must close those doors itself, and the Checker's probes (§10.2)
+    are where it proves it has.</p></div>
+
+  <h3><span class="n">9.4</span>Process conduct <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>Signals end the Server cleanly,</strong> after cancelling calls in flight and running the product's shutdown hook.</li>
+    <li><strong>Blocking work stays off the reader.</strong> The kit runs each call away from the thread that reads lines, so a slow tool never delays <code>ping</code> or cancellation.</li>
+    <li><strong>A panic in a tool is a refusal,</strong> not the end of the Session.</li>
+  </ul>
+
+  <h3><span class="n">9.5</span>What the first version does not yet do <span class="chip chip-proposed">proposed</span></h3>
+  <p>The crate's first version implements §5.1–§5.5 for tools, §6, §7.1–§7.3 and §9.3, and is tested against them.
+  It is not yet what §9 describes in full:</p>
+  <ul>
+    <li><strong>Resources, prompts and subscriptions</strong> are not served; no adopter in this language declares any.</li>
+    <li><strong>String patterns</strong> are not in its Schema, because matching them would add a dependency (P8).</li>
+    <li><strong>Signals</strong> are left to the platform's default; the shutdown hook in §9.4 is not there.</li>
+    <li><strong>Derived schemas and the operation-table adapter</strong> of §9.2 wait on Q4.</li>
+    <li><strong>The fence of §7.4 and image blocks</strong> are not provided.</li>
+    <li><strong>A call that ignores cancellation</strong> keeps its thread until it returns; the Host is answered on time regardless, and §5.4 keeps other tools from starting beside it in turn.</li>
+    <li><strong>Repeated keys in a message</strong> are accepted, the last one winning. A product that parsed its messages strictly loses that on moving to the crate.</li>
+  </ul>
+</section>
+
+<section id="s10">
+  <h2 class="sec"><span class="n">Section 10</span>The checker</h2>
+
+  <p class="lede">The Checker launches a built Server exactly as a Host would and reports, check by check, whether it
+  behaves as this document says. It is how P1 is enforced, and it is useful to a Server built on neither kit.</p>
+
+  <h3><span class="n">10.1</span>What it checks <span class="chip chip-proposed">proposed</span></h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Group</th><th>Checks</th><th>Section</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Revisions</strong></td><td>Each supported Revision is agreed; an unknown one falls back or is refused as specified; discovery answers.</td><td>§5.1</td></tr>
+      <tr><td><strong>Faults</strong></td><td>Garbage, a batch, an oversize line, an unknown method and a notification each get the specified answer, and the Session survives all of them.</td><td>§5.3</td></tr>
+      <tr><td><strong>Liveness</strong></td><td><code>ping</code> is answered while a slow call runs; a cancelled call sends no reply; closing input ends the process within a bound.</td><td>§5.4</td></tr>
+      <tr><td><strong>Catalogue</strong></td><td>Every Tool has a title, a description, all four Hints, a prefixed name and a Schema in the accepted form; capabilities match what is served.</td><td>§6</td></tr>
+      <tr><td><strong>Results</strong></td><td>An unknown tool is a protocol error; a call with a misspelt argument is a refusal Envelope; refusals carry a Code, a sentence and the error mark; structured content and text agree.</td><td>§7</td></tr>
+      <tr><td><strong>Streams</strong></td><td>Nothing but protocol appears on standard output from launch to exit.</td><td>P7</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">10.2</span>Product probes <span class="chip chip-proposed">proposed</span></h3>
+  <p>Some promises only a product can exercise. A product ships a small file of probes beside its Server, and the
+  Checker runs them with the rest.</p>
+  <ul>
+    <li><strong>Read-only probes.</strong> For a Tool declared read-only, a call that would change state if the promise were false, and a way to observe that it did not.</li>
+    <li><strong>Escape probes.</strong> For a Tool taking a path, an absolute path, a parent path and a link out of the root, each of which must be refused.</li>
+    <li><strong>A slow call.</strong> One Tool and arguments that take long enough for the liveness checks to mean something.</li>
+  </ul>
+
+  <h3><span class="n">10.3</span>How it is used <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>One command, one exit code.</strong> <code>callboard-check -- &lt;server command&gt;</code> prints one line per check and exits non-zero if any failed.</li>
+    <li><strong>In every adopter's tests.</strong> A product's continuous integration runs the Checker against the binary it is about to ship.</li>
+    <li><strong>A report before adoption.</strong> Run against a Server not yet on the kit, the Checker's output is the list of what adoption will change (S3).</li>
+  </ul>
+  <p>Which language the Checker is written in, and so which toolchain an adopter needs to run it, is <span class="chip chip-open">open</span> Q3.</p>
+</section>
+
+<section id="s11">
+  <h2 class="sec"><span class="n">Section 11</span>Adoption</h2>
+
+  <p class="lede">The kit is finished when no adopter carries its own copy of anything in it. Adoption is by shape of
+  product, smallest first, and each adoption deletes code.</p>
+
+  <h3><span class="n">11.1</span>Three shapes of adopter <span class="chip chip-decided">decided</span></h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Shape</th><th>Takes</th><th>Deletes on adoption</th></tr></thead>
+    <tbody>
+      <tr><td><strong>An App with a helper</strong></td><td>All five Swift modules.</td><td>Its own socket, peer check, handshake, launcher, session, schema, tool and envelope code.</td></tr>
+      <tr><td><strong>A Swift Server that does its own work</strong></td><td><code>CallboardMCP</code> and <code>CallboardTools</code>.</td><td>Its own protocol loop and hand-written schemas.</td></tr>
+      <tr><td><strong>A Rust Server</strong></td><td>The <code>callboard</code> crate.</td><td>Its protocol code or its use of another SDK; its own path checks.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">11.2</span>Rules of adoption <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>The strongest existing code is what moves in.</strong> Each part of the kit starts from the adopter whose version of it is most complete and best tested, made general by replacing its names with parameters.</li>
+    <li><strong>An adoption is a deletion.</strong> A product has adopted a layer when its own copy is gone, not when the kit is also linked.</li>
+    <li><strong>Behaviour may change, visibly.</strong> Where a product's old behaviour differs from this document, adoption changes it, and the product's release notes say so. The Checker's report (§10.3) is the list.</li>
+    <li><strong>Adopters pin a version.</strong> The kit follows semantic versioning; while it is below 1.0 a minor version may break source, and adopters move deliberately.</li>
+  </ul>
+
+  <h3><span class="n">11.3</span>Who is not an adopter <span class="chip chip-decided">decided</span></h3>
+  <ul>
+    <li><strong>A product whose tools are generated by another framework.</strong> Moving a large generated surface is the costliest migration for the least gain. Such a product may take the bridge layer alone later.</li>
+    <li><strong>A Server in any other language.</strong> There is no third kit. Such a Server is maintained as it is and may run the Checker.</li>
+  </ul>
+</section>
+
+<section id="s12">
+  <h2 class="sec"><span class="n">Section 12</span>Security &amp; threat model</h2>
+  <p class="lede">The design assumes that other code running as the same person is not trusted, and that every string
+  a model sends, and every string a product returns from outside, may have been written by someone hostile.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Threat</th><th>Where it lands</th><th>What bounds it</th></tr></thead>
+    <tbody>
+      <tr><td>Another process of the same user connects to an App and drives it.</td><td>Channel</td><td>Peer policy requires the product's signed helper (§8.2).</td></tr>
+      <tr><td>A Host's configuration redirects a helper to an impostor socket.</td><td>Bridge</td><td>Overrides are ignored in released builds (§8.1).</td></tr>
+      <tr><td>A model passes a path outside the project.</td><td>Tool arguments</td><td>Confinement by declaration; the raw argument is never joined (§9.3).</td></tr>
+      <tr><td>A Tool that claims to be read-only changes state, and a Host runs it unasked.</td><td>Hints</td><td>Hints are mandatory and named (§6.2); read-only probes in the Checker (§10.2).</td></tr>
+      <tr><td>Text from a web page or a message instructs the model.</td><td>Tool results</td><td>The fence, with imitations defused (§7.4).</td></tr>
+      <tr><td>A malformed or enormous request stalls or ends the Server.</td><td>Protocol layer</td><td>Line limit, fault handling, deadlines (§5.3, §5.4).</td></tr>
+      <tr><td>A Bridge started before an update is refused by the updated App, or an old one is impersonated.</td><td>Channel</td><td>Earlier helpers are accepted only by the system's account of the running code (§8.2).</td></tr>
+      <tr><td>A misspelt or surplus argument is silently ignored and the tool does something else.</td><td>Tool arguments</td><td>Closed objects, exact types (§6.3).</td></tr>
+      <tr><td>A secret or identity is committed to the public repository.</td><td>The kit itself</td><td>The kit holds no product value (P2); the release check in §16.5.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3><span class="n">12.1</span>What this does not claim</h3>
+  <p>The kit does not make a product's tools safe: a tool that runs commands, sends messages or spends money is as
+  dangerous as the product lets it be, and consent belongs to the Engine. The Peer policy does not defend against code
+  running with the person's full privileges that can already read the App's memory or files. Hints inform a Host; they
+  do not bind it. And the fence reduces the chance that outside text is taken as instruction; it does not remove it.</p>
+</section>
+
+<section id="s13">
+  <h2 class="sec"><span class="n">Section 13</span>Platform matrix &amp; spikes</h2>
+  <h3><span class="n">13.1</span>What is known <span class="chip chip-verify">verify</span></h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Component</th><th>macOS</th><th>Linux</th><th>Windows</th><th>Confidence</th></tr></thead>
+    <tbody>
+      <tr><td>Swift protocol and tool layers</td><td><span class="ok">yes</span></td><td><span class="no">not a target</span></td><td><span class="no">not a target</span></td><td>High: the protocol layer runs in shipped products today.</td></tr>
+      <tr><td>Swift bridge layer</td><td><span class="ok">yes</span></td><td><span class="no">no</span></td><td><span class="no">no</span></td><td>High on macOS: it exists in adopters. The peer check uses the platform's code-signing services and has no equivalent elsewhere.</td></tr>
+      <tr><td>Rust kit</td><td><span class="ok">yes</span></td><td><span class="warn">to verify</span></td><td><span class="warn">to verify</span></td><td>Medium: nothing in the design is platform-specific except link resolution in confinement and signal handling.</td></tr>
+      <tr><td>Checker</td><td><span class="ok">yes</span></td><td><span class="warn">to verify</span></td><td><span class="warn">to verify</span></td><td>Medium: it only spawns a process and reads lines.</td></tr>
+      <tr><td>Stateless Revision against real Hosts</td><td><span class="warn">to verify</span></td><td>—</td><td>—</td><td>Low: implemented in two adopters, exercised by few Hosts. S4.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3><span class="n">13.2</span>Spikes</h3>
+  <p>S3 and S4 are bounded by a person at a keyboard with real Hosts, not by compute.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>#</th><th>Spike</th><th>Question it answers</th><th>Exit criterion</th><th>Unblocks</th></tr></thead>
+    <tbody>
+      <tr><td class="num">S1</td><td>Bridge transplant</td><td>Can the most complete existing bridge be moved into the kit with every product name replaced by a parameter, and its product still pass its own tests?</td><td>That product builds against <code>CallboardBridge</code> with its own copy deleted, and its bridge tests pass unchanged.</td><td>§8 · M2</td></tr>
+      <tr><td class="num">S2</td><td>Rust core</td><td>Is an own implementation of §5–§7 in Rust small enough to keep, and can a Server move to it without an asynchronous runtime?</td><td>The smallest Rust adopter runs on the crate, passes the Checker, and the crate's size and dependency list are written in the brainstorm. <strong>Partly met:</strong> that adopter has been moved in a working copy and what the move needed is in the brainstorm; there is no Checker yet, and the move cannot be kept until Q2 is answered.</td><td>§9.1 · D9 · Q4</td></tr>
+      <tr><td class="num">S3</td><td>Baseline</td><td>What does each existing Server fail today?</td><td>The Checker's first version has been run against every prospective adopter and the failures are tabled in the brainstorm.</td><td>§10 · §11.2 · Q5</td></tr>
+      <tr><td class="num">S4</td><td>Hosts in the wild</td><td>Which Hosts speak the stateless Revision, send requests before the opening exchange, or send batches?</td><td>A table of Hosts against those three behaviours, observed, with versions and dates.</td><td>§5.1 · Q6</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="s14">
+  <h2 class="sec"><span class="n">Section 14</span>Build order</h2>
+  <p class="lede">Bottom-up, one usable thing per milestone. Each milestone has an exit criterion a person can check by using it.</p>
+
+  <figure>
+    <div class="figwrap">
+      <svg viewBox="0 0 900 190" role="img" aria-label="A timeline of six milestones in two tracks. The Swift track runs M1 tool layer and protocol upgrade, M2 bridge layer with a first app, M3 remaining Swift adopters. The Rust track runs M4 Rust kit with a first server, then M5 remaining Rust servers. M0, spikes and the first checker, precedes both tracks.">
+        <defs>
+          <marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+        </defs>
+        <rect x="20" y="62" width="150" height="56" rx="5" fill="none" stroke="var(--mint)" stroke-width="1.8"/>
+        <text x="95" y="86" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">M0</text>
+        <text x="95" y="102" text-anchor="middle" font-size="10.5" fill="var(--muted)">spikes · first Checker</text>
+
+        <text x="226" y="24" font-size="10.5" letter-spacing="1.5" fill="var(--muted)">SWIFT KIT</text>
+        <rect x="226" y="34" width="200" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="326" y="55" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">M1 · tool layer</text>
+        <text x="326" y="70" text-anchor="middle" font-size="9.5" fill="var(--muted)">protocol core brought to §5</text>
+        <rect x="452" y="34" width="200" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="552" y="55" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">M2 · bridge layer</text>
+        <text x="552" y="70" text-anchor="middle" font-size="9.5" fill="var(--muted)">first App adopts, copies deleted</text>
+        <rect x="678" y="34" width="202" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="779" y="55" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">M3 · every Swift adopter</text>
+        <text x="779" y="70" text-anchor="middle" font-size="9.5" fill="var(--muted)">no private copy remains</text>
+        <line x1="426" y1="58" x2="450" y2="58" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+        <line x1="652" y1="58" x2="676" y2="58" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+
+        <text x="226" y="112" font-size="10.5" letter-spacing="1.5" fill="var(--muted)">RUST KIT</text>
+        <rect x="226" y="122" width="200" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="326" y="143" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">M4 · crate, first Server</text>
+        <text x="326" y="158" text-anchor="middle" font-size="9.5" fill="var(--muted)">grown from spike S2</text>
+        <rect x="452" y="122" width="200" height="48" rx="5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <text x="552" y="143" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">M5 · every Rust adopter</text>
+        <text x="552" y="158" text-anchor="middle" font-size="9.5" fill="var(--muted)">Checker in each one's tests</text>
+        <line x1="426" y1="146" x2="450" y2="146" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+
+        <path d="M170 82 H198 V58 H224" fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+        <path d="M198 82 V146 H224" fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+        <text x="779" y="150" text-anchor="middle" font-size="10.5" fill="var(--muted)">The tracks share only M0.</text>
+      </svg>
+    </div>
+    <figcaption><b>Figure 3 — Two tracks from one start.</b> The kits do not wait on each other: after the spikes and
+    the first Checker, the Swift and Rust work can proceed in either order or together. The Checker comes first so
+    that every later milestone has something to pass.</figcaption>
+  </figure>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Milestone</th><th>Contents</th><th>Exit criterion</th><th>Needs</th></tr></thead>
+    <tbody>
+      <tr><td class="num">M0</td><td>Spikes S1–S4; the Checker's first version with the groups in §10.1; Q2–Q7 answered or narrowed; no <span class="chip chip-verify">verify</span> chip left unresolved.</td><td>Run the Checker against any existing Server and read a report.</td><td>—</td></tr>
+      <tr><td class="num">M1</td><td><code>CallboardTools</code>; <code>CallboardMCP</code> brought to §5: five Revisions, out-of-turn <code>ping</code> and cancellation, deadlines, derived capabilities, Hints passed through.</td><td>Build the existing adopter of the protocol layer against the new version, change nothing else, and pass the Checker.</td><td>M0</td></tr>
+      <tr><td class="num">M2</td><td><code>CallboardBridge</code>; the first App adopts every layer.</td><td>Install that product's release build, use it from two Hosts, update it mid-conversation, and see the conversation continue.</td><td>M1 · S1</td></tr>
+      <tr><td class="num">M3</td><td>Every remaining Swift adopter, smallest first.</td><td>Search each adopter for a socket, schema or session file of its own and find none.</td><td>M2</td></tr>
+      <tr><td class="num">M4</td><td>The <code>callboard</code> crate with confinement; the first Rust Server adopts.</td><td>Run that Server's own tests and the Checker, with probes, and pass both.</td><td>M0 · S2</td></tr>
+      <tr><td class="num">M5</td><td>Every remaining Rust adopter; the Checker in each adopter's continuous integration, both languages.</td><td>Break a Hint in any adopter on a branch and watch its build fail.</td><td>M4</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="s15">
+  <h2 class="sec"><span class="n">Section 15</span>Decisions &amp; open questions</h2>
+
+  <h3><span class="n">15.1</span>Decided</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>#</th><th>Decision</th><th>Consequence</th></tr></thead>
+    <tbody>
+      <tr><td class="num">D1</td><td><strong>Callboard is the kit, and keeps its name.</strong></td><td>No new package and no rename. Existing module names and their public surface stay; new layers are added beside them (§4.1).</td></tr>
+      <tr><td class="num">D2</td><td><strong>Every Swift product with a local MCP server uses it.</strong> Each takes only the layers it needs.</td><td>Private copies of socket, session, schema and tool code are deleted as each product adopts (§11.2). A product is never required to change shape to adopt (P3).</td></tr>
+      <tr><td class="num">D3</td><td><strong>A second kit, for Rust, implements the same behaviour.</strong></td><td>This document is written once for both; anything a Host could observe is specified here and not per language (P1).</td></tr>
+      <tr><td class="num">D4</td><td><strong>There is no kit for any other language.</strong></td><td>Servers in other languages are maintained as they are, receive fixes only, and may run the Checker (§11.3).</td></tr>
+      <tr><td class="num">D5</td><td><strong>A product whose tools are generated by another framework is left out for now.</strong></td><td>No layer is designed around that framework's shapes. It may take the bridge layer alone later (§11.3).</td></tr>
+      <tr><td class="num">D6</td><td><strong>The repository is public and holds nothing private.</strong></td><td>No product name, signing team, identifier, path or finding about a product appears in source, fixtures or these documents; all arrive as parameters (P2). A release check enforces it (§16.5).</td></tr>
+      <tr><td class="num">D7</td><td><strong>A tool failure is a refusal Envelope; a protocol error is for protocol faults.</strong></td><td>Adopters that today return tool failures as protocol errors, or unknown tools as tool results, change on adoption (§7.2).</td></tr>
+      <tr><td class="num">D8</td><td><strong>All four Hints are mandatory on every Tool.</strong></td><td>A table missing one does not build. Adopters with no Hints today must classify every Tool before adopting (§6.2).</td></tr>
+    <tr><td class="num">D9</td><td><strong>The Rust kit implements the protocol itself.</strong> It is not a layer over the official SDK.</td><td>Each Revision is adopted twice, once per kit. Adopters now on the SDK replace their tool declarations when they move (Q4 decides how much they keep). The crate needs no asynchronous runtime, so a synchronous Server can adopt it unchanged (§9.1). Reopened only if S2 shows the upkeep is not worth it.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">15.2</span>Open</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>#</th><th>Question</th><th>Why it matters</th><th>Resolved by</th></tr></thead>
+    <tbody>
+      <tr><td class="num">Q2</td><td>Does the Rust kit live in this repository or one of its own?</td><td>Together: one document, one set of fixtures, one issue list. Apart: each language's tooling sees an ordinary repository, and releases do not interleave. Its first version sits in this repository, provisionally. Now pressing: an adopter cannot depend on the crate from its own repository until the crate has a place it can be fetched from.</td><td>A conversation before M4.</td></tr>
+      <tr><td class="num">Q3</td><td>Which language is the Checker written in, and how does an adopter in the other get it?</td><td>An adopter must be able to run it in continuous integration without installing a second toolchain, which argues for a prebuilt binary whichever is chosen.</td><td>M0.</td></tr>
+      <tr><td class="num">Q4</td><td>In Rust, are Schemas derived from argument types, written with the builder, or either?</td><td>Derivation is least work for adopters that already have typed arguments; the builder guarantees the subset in §6.3. "Either" needs the derived output held to the subset.</td><td>S2.</td></tr>
+      <tr><td class="num">Q5</td><td>Do calls run in turn or together by default?</td><td>In turn is simplest for an Engine with shared state; together is what a Host with parallel tool calls expects. A wrong default is a hang or a race in a product.</td><td>S3, then M1.</td></tr>
+      <tr><td class="num">Q6</td><td>Should a batch be served under the one Revision that defined batches?</td><td>Refusing is a known deviation from that Revision; serving it is code no observed Host exercises.</td><td>S4.</td></tr>
+      <tr><td class="num">Q7</td><td>Where does hand-over live: in the kit, or in whatever updates a product, with the kit offering only the hook?</td><td>It needs both the Session (the kit's) and knowledge that a new build is present (the updater's). The seam decides which depends on which.</td><td>S1.</td></tr>
+      <tr><td class="num">Q8</td><td>Must a Server whose tool names are already published take the prefix?</td><td>Yes: one rule, and names that cannot collide in any Host. No: its guide, its command line and its users' habits name the tools as they are, and Hosts already set each Server's tools apart. The crate lets such a product keep its names.</td><td>Before the second Rust adopter moves</td></tr>
+      <tr><td class="num">Q9</td><td>Is a failure in a product's own fields a way in for existing products, or part of the contract for good?</td><td>A way in: every refusal ends up as Code, sentence and hint, which is what a model can act on without knowing the product. For good: a checker's list of diagnostics does not fit three fields, and forcing it to loses the product's best output.</td><td>M1</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="s16">
+  <h2 class="sec"><span class="n">Section 16</span>Technical requirements &amp; feasibility</h2>
+  <p class="lede">For someone deciding whether this can be built: every technology it depends on, whether it exists today, what is genuinely unproven, the targets it must hit, how big the build is, and what could still stop it.</p>
+
+  <h3><span class="n">16.1</span>The verdict, first</h3>
+  <p><strong>Buildable.</strong> Every mechanism in §5–§8 already runs in at least one shipped product; the work for
+  the Swift kit is to move the best version of each into one place and replace names with parameters. The Rust kit is
+  new code, but for a small, fully specified behaviour. The genuinely unproven points:</p>
+  <ol>
+    <li><strong>That the bridge moves into the kit cleanly</strong> (S1). Fallback: the bridge layer takes the socket, Peer policy and Handshake only, and relay logic stays in products until a second attempt.</li>
+    <li><strong>That an own Rust core is worth its upkeep</strong> (S2, D9). Fallback: D9 is reopened and the Rust kit becomes a layer over the official SDK that fixes error mapping, schema output, Hints and confinement, and the Checker holds the rest.</li>
+    <li><strong>That Hosts tolerate the specified behaviour</strong> for batches, early requests and the stateless Revision (S4). Fallback: the behaviour in §5.1 and §5.3 is adjusted to what Hosts do, and this document changes.</li>
+  </ol>
+
+  <h3><span class="n">16.2</span>What has to exist, and does it</h3>
+  <p><em>Status</em>: <span class="ok" style="color:var(--mint-ink);font-weight:600">ships</span> — exists, stable, used in production elsewhere; <span style="color:var(--copper-ink);font-weight:600">spike</span> — exists, but this use must be demonstrated; <span style="color:var(--muted);font-weight:600">build</span> — written here.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Need</th><th>Candidate</th><th>Status</th><th>Notes for an evaluator</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Protocol layer, Swift</strong></td><td>The kit's existing module</td><td><span class="ok">ships</span></td><td>In service with three Revisions; §5 adds two more, out-of-turn handling and deadlines.</td></tr>
+      <tr><td><strong>Stateless Revision</strong></td><td>Code in two adopters</td><td><span class="warn">spike</span></td><td>Written against the published Revision; few Hosts exercise it (S4).</td></tr>
+      <tr><td><strong>Tool layer, Swift</strong></td><td>Code in three adopters, near-identical</td><td><span class="ok">ships</span></td><td>Moved, with the product's error type replaced by the kit's.</td></tr>
+      <tr><td><strong>Peer check by signing requirement</strong></td><td>The platform's code-signing services</td><td><span class="ok">ships</span></td><td>In use in adopters, including the allowance for earlier helpers.</td></tr>
+      <tr><td><strong>Bridge relay with reconnect</strong></td><td>Code in adopters, three variants</td><td><span class="warn">spike</span></td><td>The variants differ in ordering and patience; S1 picks one and makes it general.</td></tr>
+      <tr><td><strong>Hand-over in place</strong></td><td>An existing update library's hand-over module</td><td><span class="ok">ships</span></td><td>Already shared by adopters; Q7 is only where the seam sits.</td></tr>
+      <tr><td><strong>Protocol and tool layers, Rust</strong></td><td>—</td><td>build</td><td>One adopter has a small own implementation to start from; two use the official SDK.</td></tr>
+      <tr><td><strong>JSON in Rust</strong></td><td>A widely used JSON library</td><td><span class="ok">ships</span></td><td>Already a dependency of two adopters. Licence to be read at M4.</td></tr>
+      <tr><td><strong>Path confinement</strong></td><td>Code in two adopters</td><td><span class="ok">ships</span></td><td>Both resolve links and refuse parent components; neither applies it by declaration yet.</td></tr>
+      <tr><td><strong>Checker</strong></td><td>An adopter's own end-to-end client</td><td>build</td><td>One adopter already drives its built binary over the real protocol; the Checker extends that to any Server.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">16.3</span>Targets <span class="chip chip-proposed">proposed</span></h3>
+  <p>Every number is a <strong>target</strong>, not a measurement; a spike or milestone turns it into one and the brainstorm records the measured value with its date.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Measure</th><th>Target</th><th>Why this number</th><th>Measured by</th></tr></thead>
+    <tbody>
+      <tr><td><code>ping</code> answered during a running call</td><td class="num">&lt; 100 ms</td><td>Hosts use liveness to decide a Server has hung.</td><td>Checker, M1</td></tr>
+      <tr><td>Default deadline for a call</td><td class="num">200 s</td><td>Longer than any observed legitimate call; shorter than a person's patience with a stuck chat.</td><td>S3</td></tr>
+      <tr><td>Bridge wait for an App to start</td><td class="num">10 s</td><td>A cold start on an ordinary machine, with margin.</td><td>S1</td></tr>
+      <tr><td>Reply text before truncation</td><td class="num">60,000 characters</td><td>Large enough for a page of structure; small enough not to crowd a model's context.</td><td>S3</td></tr>
+      <tr><td>Line size limit</td><td class="num">16 MiB</td><td>Above any legitimate request; below what would exhaust memory by accident.</td><td>M1</td></tr>
+      <tr><td>Patience for calls in flight after input closes</td><td class="num">2 s</td><td>Long enough for a reply already on its way; short enough to stay inside the exit target.</td><td>Checker, M1</td></tr>
+      <tr><td>Exit after input closes</td><td class="num">&lt; 5 s</td><td>A Host that closes a conversation should not leave processes behind.</td><td>Checker, M1</td></tr>
+      <tr><td>Rust crate's direct dependencies</td><td class="num">≤ 3</td><td>P8.</td><td>S2</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">16.4</span>Size and effort <span class="chip chip-proposed">proposed</span></h3>
+  <p>The Swift kit today is about 4,300 lines across its three modules. The tool layer is expected to add under a
+  thousand, moved more than written, and the bridge layer between one and two thousand, of which the socket and peer
+  code is the larger part and already exists three times over. The Rust crate is expected at two to three thousand
+  lines including confinement; the one existing own implementation of the protocol in Rust is a few hundred lines for
+  tools alone. The Checker is small. Across adopters, the lines deleted should exceed the lines added to the kit. The
+  milestones in §14, not this paragraph, are the commitment.</p>
+
+  <h3><span class="n">16.5</span>Build, test and release requirements <span class="chip chip-proposed">proposed</span></h3>
+  <ul>
+    <li><strong>Tests in both kits read the same fixtures.</strong> A transcript added for a bug in one kit is run by the other.</li>
+    <li><strong>The Checker runs against a reference Server from each kit</strong> on every change to either.</li>
+    <li><strong>Peer policy is tested against real signatures:</strong> a signed helper, an ad hoc one, one from another team, and a replaced file.</li>
+    <li><strong>A release check for private material.</strong> Before a release, the tree is searched for adopters' names, identifiers and team values from a list kept outside the repository; a match fails the release (D6).</li>
+    <li><strong>Versioning.</strong> Semantic versions; the two kits version separately; this document's version is its own.</li>
+    <li><strong>Licences.</strong> The kit's own licence stands as it is. Dependencies must be permissive and are tabled below as they are added; the Swift kit has none.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Dependency</th><th>Used by</th><th>Licence</th><th>Checked</th></tr></thead>
+    <tbody>
+      <tr><td>The official Rust SDK (only if D9 is reopened)</td><td>Rust kit</td><td>Apache-2.0</td><td class="num">2026-12-23</td></tr>
+      <tr><td>A JSON library for Rust</td><td>Rust kit</td><td><span class="warn">to read at M4</span></td><td class="num">—</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3><span class="n">16.6</span>What could still stop it</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>If this turns out to be true…</th><th>…then</th><th>Likelihood</th></tr></thead>
+    <tbody>
+      <tr><td>The three bridge variants differ for reasons their products depend on.</td><td>The relay becomes configurable where they differ, or stays per product with only the Channel shared (16.1, first fallback).</td><td>Medium</td></tr>
+      <tr><td>Following Revisions in two languages costs more than it saves.</td><td>D9 is reopened in favour of a layer over the official SDK.</td><td>Medium</td></tr>
+      <tr><td>A Host breaks on closed objects, mandatory Hints or the error mapping.</td><td>The specific rule is relaxed for that Host's Revision, recorded as a decision, and the Checker learns the exception.</td><td>Low</td></tr>
+      <tr><td>Adopting changes behaviour a product's users rely on.</td><td>That product pins the old behaviour behind a setting for one release; the kit does not grow the setting.</td><td>Low</td></tr>
+      <tr><td>Private material cannot be kept out as fixtures grow.</td><td>Fixtures are generated from a neutral example product only; real transcripts stay in adopters' own repositories.</td><td>Low</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="sA">
+  <h2 class="sec"><span class="n">Appendix A</span>Interface sketch</h2>
+  <p>Illustrative, not normative. Names of existing types are as they are today; the rest are proposals.</p>
+<pre><i>// ── Swift: a Server that does its own work ─────────────────────────────</i>
+let product = Product(name: "Example", command: "example", environmentPrefix: "EXAMPLE")
+
+let tools = <b>ToolTable</b>(product) {
+    Tool("example_list", title: "List items", summary: "Lists the items in a folder.",
+         kind: <b>.read</b>,
+         input: .object(properties: [("folder", .path(in: .project))], required: ["folder"])) { args, call in
+        let folder = try args.path("folder")           <i>// already confined</i>
+        return .ok(["items": …])
+    }
+    Tool("example_delete", title: "Delete item", summary: "Deletes one item. Cannot be undone.",
+         kind: <b>.destroy</b>, input: …) { args, call in … }
+}
+
+try await MCPServer(engine: tools.engine(version: "1.4.0", instructions: guide),
+                    calls: .inTurn, deadline: .seconds(200))
+    .serve(over: StdioTransport())
+
+<i>// ── Swift: an App with a helper ────────────────────────────────────────</i>
+<i>// in the helper</i>
+try await Bridge(product, launch: .application(bundleIdentifier: appIdentifier)).run()
+
+<i>// in the App</i>
+let policy = <b>PeerPolicy.signed</b>(team: myTeam, identifier: helperIdentifier, releasedHelpers: released)
+let host = EngineHost(product, policy: policy, engine: engine)   <i>// one Session per Connection</i>
+try await host.listen()
+
+<i>// ── Rust ───────────────────────────────────────────────────────────────</i>
+let mut server = callboard::Server::new(Product::new("Example", "example", "EXAMPLE"))
+    .version(env!("CARGO_PKG_VERSION"))
+    .instructions(GUIDE)
+    .root(Root::Project, &amp;project_dir);
+
+server.tool(
+    Tool::new("example_list", "List items", "Lists the items in a folder.")
+        .kind(<b>Kind::Read</b>)
+        .input(Schema::object().required("folder", Schema::path(Root::Project))),
+    |args, call| {
+        let folder = args.path("folder")?;             <i>// already confined</i>
+        Ok(json!({ "items": … }))                      <i>// Err(Refusal) becomes an Envelope</i>
+    },
+);
+
+server.serve_stdio()                                   <i>// returns when input closes</i></pre>
+</section>
+
+<section id="sB">
+  <h2 class="sec"><span class="n">Appendix B</span>Code registry</h2>
+  <p>Codes the kit itself produces. A product adds its own, with the same two prefixes; the kit never rewrites a
+  product's Code. Protocol error numbers are those the protocol defines.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Code</th><th>Meaning</th><th>Raised by</th></tr></thead>
+    <tbody>
+      <tr><td><code>E_INVALID_ARGUMENTS</code></td><td>The arguments failed the Schema; the sentence names the path.</td><td>Tool layer (§6.3)</td></tr>
+      <tr><td><code>E_PATH_OUTSIDE_ROOT</code></td><td>A path argument resolved outside its root.</td><td>Confinement (§9.3)</td></tr>
+      <tr><td><code>E_TIMEOUT</code></td><td>The call passed its deadline and was cancelled.</td><td>Protocol layer (§5.4)</td></tr>
+      <tr><td><code>E_ENGINE_GONE</code></td><td>There is nothing on the other end of the Channel.</td><td>Bridge (§8.3)</td></tr>
+      <tr><td><code>E_PEER_REFUSED</code></td><td>The App would not accept this process on the Channel.</td><td>Peer policy (§8.2)</td></tr>
+      <tr><td><code>E_VERSION_MISMATCH</code></td><td>Bridge and App differ in major version.</td><td>Handshake (§8.3)</td></tr>
+      <tr><td><code>E_BUSY</code></td><td>An earlier call is still running past its deadline; this one was not started.</td><td>Protocol layer (§5.4)</td></tr>
+      <tr><td><code>E_INTERNAL</code></td><td>A fault inside a tool was caught.</td><td>Tool layer (§9.4)</td></tr>
+      <tr><td><code>W_OUTPUT_TRUNCATED</code></td><td>The reply was cut; the whole is at the path given.</td><td>Tool layer (§7.3)</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Protocol error</th><th>Used for</th></tr></thead>
+    <tbody>
+      <tr><td class="num">−32700</td><td>A line that is not JSON, or is over the size limit.</td></tr>
+      <tr><td class="num">−32600</td><td>JSON that is not a request, including a batch.</td></tr>
+      <tr><td class="num">−32601</td><td>An unknown method.</td></tr>
+      <tr><td class="num">−32602</td><td>An unknown tool, resource or prompt; a missing required parameter of the method itself.</td></tr>
+      <tr><td class="num">−32603</td><td>A fault inside the kit.</td></tr>
+      <tr><td class="num">−32022</td><td>A stateless request naming a Revision the kit does not speak.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="sC">
+  <h2 class="sec"><span class="n">Appendix C</span>What changed, and when</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Version</th><th>What moved</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td class="num">0.3</td><td><strong>What moving the first Server showed.</strong> §5.4 gains a rule for a tool that does not stop, and Appendix B the Code <code>E_BUSY</code>. §6.1 lets a product with published names keep them (Q8, new). §6.3 gains the structure shape. §7.1 lets a tool answer in its own fields and give its own text (Q9, new). §9.5 notes repeated keys. S2 is marked partly met, and Q2 as pressing.</td><td>The maintainer, 2026-12-23, chose to move the smallest hand-written Server first. Each change is something that Server needed and the 0.2 text did not allow; the reasoning for each is in the brainstorm's log. The §5.4 rule is Claude's judgement: without it, a timed-out tool and the next one ran at once over the same state, which that Server had never had to consider.</td></tr>
+      <tr><td class="num">0.2</td><td><strong>The Rust kit is its own protocol core.</strong> Q1 closed as D9; §9.1 moves from open to decided, and §16.1, §16.5 and §16.6 now name D9 as what a failed S2 would reopen. §9.5 added: what the crate's first version does not yet do. §5.4 corrected: a closing Host no longer cancels calls outright; they are given a bounded moment to reply first, with a target in §16.3. §4.1 marks the crate as having a first version. Q2 notes that the crate sits in this repository provisionally.</td><td>The maintainer, 2026-12-23, asked whether the Rust kit should implement the protocol itself like the Swift one: "Sure let's do it." The §5.4 correction came from writing the crate: a Server that drops every reply the moment its input closes cannot be driven by a script or a Checker.</td></tr>
+      <tr><td class="num">0.1</td><td><strong>First skeleton.</strong> §1–§4 the premise, principles, vocabulary and layering; §5–§7 the behaviour both kits implement; §8 the bridge; §9 the Rust kit; §10 the Checker; §11 adoption by shape; §12–§16 threats, spikes S1–S4, milestones M0–M5, decisions D1–D8, questions Q1–Q7, feasibility. Two judgement calls made in drafting: the two languages are named, against the usual rule, because the kits are defined by them; and adopters are described by shape and never by name, because the repository is public (D6).</td><td>The maintainer, 2026-12-23, after a review of every local MCP server in their care: the Swift products "could use the same things. So we could build a library"; of the name, "it's actually a good name … let's make sure we use it everywhere"; and "let's do a kit that is like the Swift one, but for Rust".</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+  </main>
+</div>
+
+<footer class="doc">
+  Callboard · product specification · v0.3 skeleton · 2026-12-23. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
+</footer>
+
+<script>
+  // In-page navigation that does not rely on the viewer honouring hash links.
+  (function () {
+    function go(id, push) {
+      var el = document.getElementById(id);
+      if (!el) return false;
+      var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+      // Nudge embedded web views that leave the newly exposed area unpainted after a scroll.
+      requestAnimationFrame(function () { document.body.style.willChange = 'transform'; requestAnimationFrame(function () { document.body.style.willChange = ''; }); });
+      if (push) { try { history.replaceState(null, '', '#' + id); } catch (e) {} }
+      return true;
+    }
+    document.addEventListener('click', function (ev) {
+      var a = ev.target.closest && ev.target.closest('a[href^="#"]');
+      if (!a) return;
+      var id = a.getAttribute('href').slice(1);
+      if (go(id, true)) { ev.preventDefault(); ev.stopPropagation(); }
+    }, true);
+    if (location.hash.length > 1) { setTimeout(function () { go(location.hash.slice(1), false); }, 0); }
+  })();
+</script>
+</html>
