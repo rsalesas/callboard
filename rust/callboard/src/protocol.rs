@@ -23,6 +23,10 @@ pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) const INVALID_PARAMS: i64 = -32602;
 pub(crate) const INTERNAL_ERROR: i64 = -32603;
 pub(crate) const UNSUPPORTED_REVISION: i64 = -32022;
+/// A request refused because the server is holding all it can while its
+/// product hands over. The kit's own, from the range JSON-RPC leaves to
+/// implementations.
+pub(crate) const HANDING_OVER: i64 = -32000;
 
 pub(crate) fn result(id: &Value, value: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": value })

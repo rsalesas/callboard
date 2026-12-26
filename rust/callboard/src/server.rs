@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use crate::confine::Roots;
+use crate::handover::{Carried, Listener};
 use crate::product::Product;
 use crate::protocol::{
     self as rpc, CAPABILITIES_KEY, SERVER_INFO_KEY, SUBSCRIPTION_KEY, VERSION_KEY,
@@ -67,6 +68,12 @@ pub struct Server {
     updates: Updates,
     /// Set once a product has taken the handle it announces changes with.
     announces: bool,
+    hand_over: HandOver,
+    /// Set once a product has taken the handle it hands over with.
+    hands_over: bool,
+    /// One line is taken at a time, whoever has it: the loop that reads
+    /// them, or a hand-over called off giving back what it held.
+    turn: Mutex<()>,
 }
 
 /// One open `subscriptions/listen` request: its id, which is the
@@ -75,6 +82,8 @@ struct Stream {
     key: String,
     id: Value,
     uris: Vec<String>,
+    /// Whether it was told that a changed tool list is announced.
+    tools: bool,
 }
 
 /// Writes one line to the host.
@@ -122,7 +131,13 @@ impl Updates {
     /// the first thing said of a subscription, so it is written under the
     /// same lock an announcement takes. With no host attached it is handed
     /// back for the caller to deliver.
-    fn open(&self, id: &Value, uris: Vec<String>, acknowledgement: Value) -> Option<Value> {
+    fn open(
+        &self,
+        id: &Value,
+        uris: Vec<String>,
+        tools: bool,
+        acknowledgement: Value,
+    ) -> Option<Value> {
         let Ok(mut listening) = self.state.lock() else {
             return Some(acknowledgement);
         };
@@ -132,6 +147,7 @@ impl Updates {
             key,
             id: id.clone(),
             uris,
+            tools,
         });
         match &listening.sink {
             Some(sink) => {
@@ -167,6 +183,168 @@ impl Updates {
 }
 
 /// How long a host may keep a listing that only changes with the build.
+/// What a session agreed, kept so that it can be carried to another server.
+struct Session {
+    revision: String,
+    client: Value,
+    capabilities: Value,
+    announces_tools: bool,
+}
+
+/// Gives back what a called-off hand-over held, through the loop that
+/// serves the host.
+type Feed = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Passing {
+    /// Set while holding: how many messages may be held.
+    holding: Option<usize>,
+    held: Vec<Value>,
+    /// Held messages this server is to answer itself.
+    backlog: Vec<Value>,
+    session: Option<Session>,
+    /// The digest of the tool list the host was last given.
+    listed: Option<String>,
+    /// Whether `listed` came from another server and is yet to be compared.
+    carried: bool,
+    /// Calls accepted and not yet answered.
+    busy: usize,
+    /// Tools past their deadline that have not returned.
+    lingering: usize,
+    /// There only while a host is served.
+    feed: Option<Feed>,
+}
+
+/// How a product hands a connection to a newer build of itself (SPEC §5.5).
+/// Taken from [`Server::hand_over`] before the server is served.
+///
+/// The product's updater owns the hand-over. This is what it asks the server
+/// on the way: to [`hold`](HandOver::hold) what arrives, whether the moment
+/// [is quiet](HandOver::is_quiet), and for the [`Carried`] value to start the
+/// new build with ([`Server::resume`]). Nothing here knows about updates,
+/// files or processes.
+#[derive(Clone, Default)]
+pub struct HandOver {
+    state: Arc<Mutex<Passing>>,
+    updates: Updates,
+}
+
+/// What became of a message that arrived at a server that may be holding.
+enum Kept {
+    No,
+    Held,
+    Full,
+}
+
+impl HandOver {
+    /// From now on, what arrives is kept and not answered, up to `limit`
+    /// messages. Past the limit a request is refused with `-32000`, so that
+    /// the host is not left waiting, and a notification is dropped. What is
+    /// already being answered is answered.
+    pub fn hold(&self, limit: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            state.holding.get_or_insert(limit);
+        }
+    }
+
+    /// Whether nothing would be lost by stopping now: no call is waiting or
+    /// running, and no tool is still running past its deadline.
+    pub fn is_quiet(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.busy == 0 && state.lingering == 0)
+    }
+
+    /// Waits for a quiet moment. False if none came in time.
+    pub fn wait_quiet(&self, patience: Duration) -> bool {
+        let until = Instant::now() + patience;
+        while !self.is_quiet() {
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    /// The state of the connection, for the server that takes it over. None
+    /// unless the server is holding and the moment is quiet. Taking it
+    /// changes nothing: the server goes on holding, and a later value holds
+    /// whatever arrived in between.
+    pub fn take(&self) -> Option<Carried> {
+        let state = self.state.lock().ok()?;
+        if state.holding.is_none() || state.busy != 0 || state.lingering != 0 {
+            return None;
+        }
+        let listening = self.updates.state.lock().ok()?;
+        let session = state.session.as_ref();
+        Some(Carried {
+            revision: session.map(|session| session.revision.clone()),
+            client: session.map_or(Value::Null, |session| session.client.clone()),
+            capabilities: session.map_or(Value::Null, |session| session.capabilities.clone()),
+            announces_tools: session.is_some_and(|session| session.announces_tools),
+            listening: listening
+                .streams
+                .iter()
+                .map(|stream| Listener {
+                    id: stream.id.clone(),
+                    resources: stream.uris.clone(),
+                    tools: stream.tools,
+                })
+                .collect(),
+            fingerprint: state.listed.clone(),
+            held: state.held.iter().chain(&state.backlog).cloned().collect(),
+        })
+    }
+
+    /// The hand-over is off: the server answers what it held, and carries on.
+    pub fn release(&self) {
+        let feed = self.state.lock().ok().and_then(|state| state.feed.clone());
+        match feed {
+            Some(feed) => feed(),
+            // Nobody is being served: what was held waits for
+            // `Server::handle_resumed`.
+            None => drop(self.let_go()),
+        }
+    }
+
+    /// Stops holding, and makes what was held this server's to answer.
+    fn let_go(&self) -> Vec<Value> {
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state.holding = None;
+        let held = std::mem::take(&mut state.held);
+        state.backlog.extend(held);
+        if state.feed.is_some() {
+            std::mem::take(&mut state.backlog)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn keep(&self, message: &Value) -> Kept {
+        let Ok(mut state) = self.state.lock() else {
+            return Kept::No;
+        };
+        match state.holding {
+            None => Kept::No,
+            Some(limit) if state.held.len() < limit => {
+                state.held.push(message.clone());
+                Kept::Held
+            }
+            Some(_) => Kept::Full,
+        }
+    }
+
+    fn with<T: Default>(&self, change: impl FnOnce(&mut Passing) -> T) -> T {
+        self.state
+            .lock()
+            .map(|mut state| change(&mut state))
+            .unwrap_or_default()
+    }
+}
+
 const LISTING_TTL: Option<u64> = Some(300_000);
 /// A listing that can change between two calls is not kept at all.
 const CHANGING_TTL: Option<u64> = Some(0);
@@ -221,6 +399,7 @@ struct Job {
 
 impl Server {
     pub fn new(product: Product) -> Self {
+        let updates = Updates::default();
         Self {
             product,
             version: "0.0.0".to_owned(),
@@ -237,9 +416,60 @@ impl Server {
             bare_names: false,
             resources: None,
             prompts: Vec::new(),
-            updates: Updates::default(),
+            hand_over: HandOver {
+                state: Arc::default(),
+                updates: updates.clone(),
+            },
+            updates,
             announces: false,
+            hands_over: false,
+            turn: Mutex::new(()),
         }
+    }
+
+    /// The handle a product hands a connection over with. Taking it is what
+    /// makes the server say that a changed tool list is announced, to a
+    /// session at its handshake and to a listening request that asks: after
+    /// a hand-over the list may be another build's.
+    pub fn hand_over(&mut self) -> HandOver {
+        self.hands_over = true;
+        self.hand_over.clone()
+    }
+
+    /// Starts from what another server left: its session, its open listening
+    /// requests, and what it held, which this server answers before anything
+    /// it reads. The host sends no new `initialize`, and needs none.
+    pub fn resume(self, carried: Carried) -> Self {
+        if let Ok(mut listening) = self.updates.state.lock() {
+            listening.streams = carried
+                .listening
+                .into_iter()
+                .map(|one| Stream {
+                    key: one.id.to_string(),
+                    id: one.id,
+                    uris: one.resources,
+                    tools: one.tools,
+                })
+                .collect();
+        }
+        let (client, capabilities, announces_tools) = (
+            carried.client,
+            carried.capabilities,
+            carried.announces_tools,
+        );
+        let session = carried.revision.map(|revision| Session {
+            revision,
+            client,
+            capabilities,
+            announces_tools,
+        });
+        self.hand_over.with(|state| {
+            state.session = session;
+            state.listed = carried.fingerprint;
+            state.carried = true;
+            state.backlog = carried.held;
+        });
+        self
     }
 
     /// The handle a product announces changed resources with. Taking it is
@@ -436,7 +666,7 @@ impl Server {
     /// revision has, so only a host asking statelessly is told of them.
     fn capabilities(&self, stateless: bool) -> Value {
         let mut capabilities = Map::new();
-        capabilities.insert("tools".into(), json!({ "listChanged": false }));
+        capabilities.insert("tools".into(), json!({ "listChanged": self.hands_over }));
         if self.resources.is_some() {
             capabilities.insert(
                 "resources".into(),
@@ -474,6 +704,22 @@ impl Server {
             ));
         };
         let id = object.get("id");
+        // Holding (SPEC §5.5): kept for whoever serves this host next, and
+        // not answered here.
+        match self.hand_over.keep(&request) {
+            Kept::No => {}
+            Kept::Held => return Asked::Nothing,
+            Kept::Full => {
+                return match id {
+                    Some(id) if object.contains_key("method") => Asked::Reply(rpc::error(
+                        id,
+                        rpc::HANDING_OVER,
+                        "The server is handing over to a new build and is holding all it can; ask again",
+                    )),
+                    _ => Asked::Nothing,
+                };
+            }
+        }
         let Some(method) = object.get("method").and_then(Value::as_str) else {
             return Asked::Reply(rpc::error(
                 id.unwrap_or(&Value::Null),
@@ -553,6 +799,13 @@ impl Server {
             )),
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str);
+                let session = Session {
+                    revision: rpc::agreed(asked).to_owned(),
+                    client: params.get("clientInfo").cloned().unwrap_or(Value::Null),
+                    capabilities: params.get("capabilities").cloned().unwrap_or(Value::Null),
+                    announces_tools: self.hands_over,
+                };
+                self.hand_over.with(|state| state.session = Some(session));
                 finish(
                     json!({
                         "protocolVersion": rpc::agreed(asked),
@@ -576,8 +829,9 @@ impl Server {
             // The stateless revision's one long-lived request: it is
             // acknowledged with a notification, not answered, and stays open
             // until the host cancels it or goes. The acknowledgement names
-            // only what will be sent: the lists never change while the
-            // server runs, so those kinds are left out.
+            // only what will be sent: no list changes while the server runs,
+            // and the tool list is agreed to only by a server whose product
+            // hands over, since the build that takes over may list others.
             "subscriptions/listen" if named.is_some() => {
                 let Some(filter) = params.get("notifications").and_then(Value::as_object) else {
                     return Asked::Reply(rpc::error(
@@ -587,6 +841,11 @@ impl Server {
                     ));
                 };
                 let mut agreed = Map::new();
+                let tools = self.hands_over
+                    && filter.get("toolsListChanged").and_then(Value::as_bool) == Some(true);
+                if tools {
+                    agreed.insert("toolsListChanged".into(), json!(true));
+                }
                 let mut uris = Vec::new();
                 if self.announces_resources()
                     && let Some(asked) = filter
@@ -604,12 +863,16 @@ impl Server {
                     "method": "notifications/subscriptions/acknowledged",
                     "params": { "_meta": { SUBSCRIPTION_KEY: id }, "notifications": agreed },
                 });
-                match self.updates.open(id, uris, acknowledgement) {
+                match self.updates.open(id, uris, tools, acknowledgement) {
                     Some(acknowledgement) => Asked::Reply(acknowledgement),
                     None => Asked::Nothing,
                 }
             }
-            "tools/list" => finish(json!({ "tools": self.tools_json() }), LISTING_TTL),
+            "tools/list" => {
+                let listed = self.fingerprint();
+                self.hand_over.with(|state| state.listed = Some(listed));
+                finish(json!({ "tools": self.tools_json() }), LISTING_TTL)
+            }
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return Asked::Reply(rpc::error(
@@ -901,8 +1164,14 @@ impl Server {
                     ),
                 );
                 let (relay, left_running) = mpsc::channel();
+                // Answered, and yet not over: no moment is quiet until the
+                // tool has returned.
+                let hand_over = self.hand_over.clone();
+                hand_over.with(|state| state.lingering += 1);
                 thread::spawn(move || {
-                    if let Ok(Ok(done)) = finished.recv() {
+                    let done = finished.recv();
+                    hand_over.with(|state| state.lingering -= 1);
+                    if let Ok(Ok(done)) = done {
                         let _ = relay.send(done);
                     }
                 });
@@ -983,8 +1252,80 @@ impl Server {
         match self.ask(line, None) {
             Asked::Nothing => None,
             Asked::Reply(reply) => Some(reply.to_string()),
-            Asked::Run(job) => self.run(&job).reply.map(|reply| reply.to_string()),
+            Asked::Run(job) => {
+                self.hand_over.with(|state| state.busy += 1);
+                let ran = self.run(&job);
+                self.hand_over.with(|state| state.busy -= 1);
+                ran.reply.map(|reply| reply.to_string())
+            }
         }
+    }
+
+    /// What a server says before it is asked anything more: that the tool
+    /// list changed, if it took over from a server whose host was given a
+    /// different one, and then the answers to what was held. Empty for a
+    /// server that took nothing over and held nothing. For tests and for a
+    /// product's own command line, beside [`handle_line`]; [`serve`] says
+    /// the same by itself.
+    ///
+    /// [`handle_line`]: Server::handle_line
+    /// [`serve`]: Server::serve
+    pub fn handle_resumed(self: &Arc<Self>) -> Vec<String> {
+        let mut lines: Vec<String> = self.notices().iter().map(Value::to_string).collect();
+        let waiting = self
+            .hand_over
+            .with(|state| std::mem::take(&mut state.backlog));
+        lines.extend(
+            waiting
+                .iter()
+                .filter_map(|message| self.handle_line(&message.to_string())),
+        );
+        lines
+    }
+
+    /// Tells the host that the tool list is not the one it was given, on the
+    /// paths its revision allows: a session that was told at its handshake
+    /// that this is announced, and each listening request that asked for it
+    /// and was told the same. A host that never asked for the list holds none
+    /// to be stale, and is told nothing.
+    fn notices(&self) -> Vec<Value> {
+        let now = self.fingerprint();
+        let (stale, session) = self.hand_over.with(|state| {
+            let carried = std::mem::take(&mut state.carried);
+            let stale = carried && state.listed.as_ref().is_some_and(|was| *was != now);
+            let session = state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.announces_tools);
+            (stale, session)
+        });
+        if !stale {
+            return Vec::new();
+        }
+        let mut notices = Vec::new();
+        if session {
+            notices.push(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+        }
+        if let Ok(listening) = self.updates.state.lock() {
+            notices.extend(
+                listening
+                    .streams
+                    .iter()
+                    .filter(|stream| stream.tools)
+                    .map(|stream| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tools/list_changed",
+                            "params": { "_meta": { SUBSCRIPTION_KEY: stream.id } },
+                        })
+                    }),
+            );
+        }
+        // Told once. A host that could not be told still holds the old list.
+        if !notices.is_empty() {
+            self.hand_over.with(|state| state.listed = Some(now));
+        }
+        notices
     }
 
     /// Serves a host on standard input and output until input closes.
@@ -1028,43 +1369,85 @@ impl Server {
                 .spawn(move || dispatch(&server, &jobs, &output, &in_flight))?;
         }
 
-        let mut input = BufReader::new(input);
-        let mut buffer = Vec::new();
-        loop {
-            let asked = match read_line(&mut input, &mut buffer, server.line_limit)? {
-                Line::End => break,
-                Line::TooLong => Asked::Reply(rpc::error(
-                    &Value::Null,
-                    rpc::PARSE_ERROR,
-                    &format!(
-                        "Parse error: a line is limited to {} bytes",
-                        server.line_limit
-                    ),
-                )),
-                Line::Text => match std::str::from_utf8(&buffer) {
-                    Ok(line) => server.ask(line, Some(&in_flight)),
-                    Err(_) => Asked::Reply(rpc::error(
-                        &Value::Null,
-                        rpc::PARSE_ERROR,
-                        "Parse error: not UTF-8",
-                    )),
-                },
-            };
-            match asked {
-                Asked::Nothing => {}
-                Asked::Reply(reply) => write_line(&output, &reply)?,
-                Asked::Run(job) => {
-                    in_flight.begin(&job);
-                    // The dispatchers live as long as the queue; a failed
-                    // send means none is left, which cannot happen here.
-                    let _ = queue.send(job);
+        // What one line asked for is done here, whoever read the line.
+        let accept: Arc<dyn Fn(Asked) -> io::Result<()> + Send + Sync> = Arc::new({
+            let (server, output, in_flight) = (server.clone(), output.clone(), in_flight.clone());
+            move |asked| {
+                match asked {
+                    Asked::Nothing => {}
+                    Asked::Reply(reply) => write_line(&output, &reply)?,
+                    Asked::Run(job) => {
+                        in_flight.begin(&job);
+                        server.hand_over.with(|state| state.busy += 1);
+                        // The dispatchers live as long as the queue; a failed
+                        // send means none is left, which cannot happen here.
+                        let _ = queue.send(job);
+                    }
+                }
+                Ok(())
+            }
+        });
+
+        // A server that took a connection over has things to say before it
+        // reads anything; one that did not says nothing here.
+        for notice in server.notices() {
+            write_line(&output, &notice)?;
+        }
+        let waiting = server
+            .hand_over
+            .with(|state| std::mem::take(&mut state.backlog));
+        for message in waiting {
+            accept(server.ask(&message.to_string(), Some(&in_flight)))?;
+        }
+        // A hand-over called off gives back what it held, in order and
+        // ahead of whatever is read next.
+        let feed: Feed = Arc::new({
+            let (server, accept, in_flight) = (server.clone(), accept.clone(), in_flight.clone());
+            move || {
+                let _turn = server.turn.lock();
+                for message in server.hand_over.let_go() {
+                    let _ = accept(server.ask(&message.to_string(), Some(&in_flight)));
                 }
             }
-        }
+        });
+        server.hand_over.with(|state| state.feed = Some(feed));
+
+        let mut input = BufReader::new(input);
+        let mut buffer = Vec::new();
+        let mut read = || -> io::Result<()> {
+            loop {
+                let line = read_line(&mut input, &mut buffer, server.line_limit)?;
+                let _turn = server.turn.lock();
+                let asked = match line {
+                    Line::End => return Ok(()),
+                    Line::TooLong => Asked::Reply(rpc::error(
+                        &Value::Null,
+                        rpc::PARSE_ERROR,
+                        &format!(
+                            "Parse error: a line is limited to {} bytes",
+                            server.line_limit
+                        ),
+                    )),
+                    Line::Text => match std::str::from_utf8(&buffer) {
+                        Ok(line) => server.ask(line, Some(&in_flight)),
+                        Err(_) => Asked::Reply(rpc::error(
+                            &Value::Null,
+                            rpc::PARSE_ERROR,
+                            "Parse error: not UTF-8",
+                        )),
+                    },
+                };
+                accept(asked)?;
+            }
+        };
+        let read = read();
 
         // Input closed: the host is going. Calls in flight get a moment to
         // finish, then are told to stop, and the server returns either way.
-        drop(queue);
+        // Letting go of the two things that hold the queue ends it.
+        server.hand_over.with(|state| state.feed = None);
+        drop(accept);
+        read?;
         in_flight.wait_until_idle(server.patience);
         in_flight.cancel_all();
         server.updates.detach();
@@ -1105,6 +1488,7 @@ fn dispatch<W: Write>(
                     let _ =
                         write_line(output, &server.answer(&job, Server::failure(&job, refusal)));
                 }
+                server.hand_over.with(|state| state.busy -= 1);
                 continue;
             }
             runaway = None;
@@ -1114,6 +1498,9 @@ fn dispatch<W: Write>(
         if let Some(reply) = ran.reply {
             let _ = write_line(output, &reply);
         }
+        // Quiet only once the reply is on its way: a hand-over must not
+        // come between a call and its answer.
+        server.hand_over.with(|state| state.busy -= 1);
         if server.calls == Calls::InTurn
             && let Some(finished) = ran.left_running
         {
