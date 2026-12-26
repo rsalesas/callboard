@@ -69,6 +69,9 @@ public struct StdioTransport: Sendable {
 
     private enum Event: Sendable {
         case line([UInt8])
+        /// A message another server held for this one (SPEC §8.5): taken
+        /// as a line would be, ahead of every line.
+        case held(JSON)
         case tick
         /// The worker finished one message; its reply, if one is owed.
         case answered(JSON?)
@@ -97,7 +100,6 @@ public struct StdioTransport: Sendable {
         signal(SIGPIPE, SIG_IGN)
 
         let (events, continuation) = AsyncStream<Event>.makeStream()
-        startReader(continuation)
 
         // The worker: one message at a time, in the order given.
         let (work, queue) = AsyncStream<JSON>.makeStream()
@@ -139,10 +141,38 @@ public struct StdioTransport: Sendable {
         // it is asked anything; one that did not says nothing here. Later,
         // a server that stops holding says so by a tick.
         await server.whenOwed { continuation.yield(.tick) }
-        if await server.resume() {
-            for line in await server.flushNotifications() {
-                if !write(line) { return }
+        let held = await server.takeOver()
+        for line in await server.owedNow() {
+            if !write(line) { return }
+        }
+        // What was held goes the way a line goes, so that a held call runs
+        // beside the loop like any other, and a ping or a cancellation
+        // that arrives while it does is served. Reading starts behind it.
+        for message in held { continuation.yield(.held(message)) }
+        startReader(continuation)
+
+        /// Takes one message in its turn. False once the host has gone.
+        func take(_ message: JSON) async -> Bool {
+            let method = message["method"]?.stringValue
+            if waiting == 0, !Self.calls.contains(method ?? "") {
+                // Nothing is running: answered here, as it always was.
+                if let reply = await server.handle(message: message), !write(reply) { return false }
+            } else if waiting > 0, method == "ping" {
+                // Out of turn (P6): a host asking whether anybody is
+                // there is told so while a call runs.
+                if let reply = await server.handle(message: message), !write(reply) { return false }
+            } else {
+                if method == "notifications/cancelled", let cancelled = message["params"]?["requestId"] {
+                    let key = cancelled.stringified()
+                    calls.withLock { state in
+                        state.cancelled.insert(key)
+                        if state.running?.key == key { state.running?.task.cancel() }
+                    }
+                }
+                waiting += 1
+                queue.yield(message)
             }
+            return true
         }
 
         // At most one tick waits in the queue at a time, however long the
@@ -163,25 +193,9 @@ public struct StdioTransport: Sendable {
                     if let reply = await server.handle(line: line), !write(reply) { break loop }
                     break
                 }
-                let method = message["method"]?.stringValue
-                if waiting == 0, !Self.calls.contains(method ?? "") {
-                    // Nothing is running: answered here, as it always was.
-                    if let reply = await server.handle(message: message), !write(reply) { break loop }
-                } else if waiting > 0, method == "ping" {
-                    // Out of turn (P6): a host asking whether anybody is
-                    // there is told so while a call runs.
-                    if let reply = await server.handle(message: message), !write(reply) { break loop }
-                } else {
-                    if method == "notifications/cancelled", let cancelled = message["params"]?["requestId"] {
-                        let key = cancelled.stringified()
-                        calls.withLock { state in
-                            state.cancelled.insert(key)
-                            if state.running?.key == key { state.running?.task.cancel() }
-                        }
-                    }
-                    waiting += 1
-                    queue.yield(message)
-                }
+                if !(await take(message)) { break loop }
+            case .held(let message):
+                if !(await take(message)) { break loop }
             case .answered(let reply):
                 waiting -= 1
                 if let reply, !write(reply) { break loop }
@@ -231,21 +245,15 @@ public struct StdioTransport: Sendable {
     private func startReader(_ continuation: AsyncStream<Event>.Continuation) {
         let fd = input
         let thread = Thread {
-            var pending: [UInt8] = []
+            var lines = PipeLines()
             var chunk = [UInt8](repeating: 0, count: 65536)
             while true {
                 let count = read(fd, &chunk, chunk.count)
                 if count < 0, errno == EINTR { continue }
                 if count <= 0 { break }
-                pending.append(contentsOf: chunk[0..<count])
-                // A pipe promises bytes, not messages: a partial line is
-                // held until its newline arrives.
-                while let newline = pending.firstIndex(of: 0x0A) {
-                    continuation.yield(.line(Array(pending[..<newline])))
-                    pending.removeSubrange(...newline)
-                }
+                for line in lines.append(chunk[0..<count]) { continuation.yield(.line(line)) }
             }
-            if !pending.isEmpty { continuation.yield(.line(pending)) }
+            if let last = lines.finish() { continuation.yield(.line(last)) }
             // Not the end of the events: replies to what was read are
             // still to come from the worker.
             continuation.yield(.inputClosed)
@@ -275,5 +283,47 @@ public struct StdioTransport: Sendable {
             bytes = bytes.dropFirst(written)
         }
         return true
+    }
+}
+
+/// Bytes off a pipe, cut into lines at the byte 0x0A and nowhere else.
+///
+/// A pipe promises bytes, not messages: a partial line is held until its
+/// newline arrives. A line that arrives in a hundred reads is searched for
+/// its newline once, not a hundred times: only the bytes a read brought are
+/// looked at, since those before them are known to hold none. Looking
+/// through everything held on every read made a 4 MiB line cost as much as
+/// a hundred megabytes of them.
+struct PipeLines {
+    private var pending: [UInt8] = []
+    /// How many bytes have been looked at for a newline, in all. For the
+    /// test that holds this to one look per byte.
+    private(set) var examined = 0
+
+    /// Takes what a read produced and gives back the lines it completed,
+    /// in order, without their newlines. Empty lines are given too; whoever
+    /// reads them decides they are nothing.
+    mutating func append(_ chunk: ArraySlice<UInt8>) -> [[UInt8]] {
+        var lines: [[UInt8]] = []
+        var rest = chunk
+        examined += chunk.count
+        while let newline = rest.firstIndex(of: 0x0A) {
+            if pending.isEmpty {
+                lines.append(Array(rest[..<newline]))
+            } else {
+                pending.append(contentsOf: rest[..<newline])
+                lines.append(pending)
+                pending = []
+            }
+            rest = rest[(newline + 1)...]
+        }
+        pending.append(contentsOf: rest)
+        return lines
+    }
+
+    /// The input ended: a last line with no newline after it is still a line.
+    mutating func finish() -> [UInt8]? {
+        defer { pending = [] }
+        return pending.isEmpty ? nil : pending
     }
 }

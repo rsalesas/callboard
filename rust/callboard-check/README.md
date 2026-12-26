@@ -21,7 +21,8 @@ only with `--strict`.
 - **Results**: an unknown tool and a call with no name are protocol errors.
 - **Streams**: nothing but protocol on standard output.
 - **The stateless revision** (`2026-07-28`): discovery, the caching hints, no `ping`,
-  an unsupported revision, and the listening request (`subscriptions/listen`): that it
+  an unsupported revision, a request that does not say what its client can do, an
+  `initialize` the revision has no use for, and the listening request (`subscriptions/listen`): that it
   is acknowledged, agrees to no more than was asked, and says nothing once cancelled.
 
 On its own account it never calls a tool that exists.
@@ -99,6 +100,64 @@ and is safe to start and abandon. With it two more things are checked:
 A key the checker does not know is an error, as is a probe that expects nothing, a name
 used twice, or `error` beside `result`. The file is read before any server is started,
 so a probe cannot pass by being misspelt.
+
+## Every check
+
+The name is what a report line and `--json` carry. *Fails* is a breach of the protocol;
+*warns* is a departure from the kit's conventions, which fails a run only with `--strict`.
+Beside these, each probe in a product's file is a finding of its own, `probe.<name>`,
+which fails when the reply is not what the probe expects.
+
+| Check | When it is not met | What is checked |
+|---|---|---|
+| `initialize.answers` | fails | The opening exchange is answered with a result. |
+| `initialize.revision` | fails | The revision asked for, when supported, is the one agreed. |
+| `initialize.each-revision` | fails | Every sessioned revision is agreed when asked for, and an unknown one is not echoed back. |
+| `initialize.server-info` | fails | The server gives its name and its version. |
+| `initialize.capabilities` | fails | Capabilities are an object. |
+| `initialize.instructions` | warns | The server gives instructions. |
+| `ping` | fails | `ping` is answered with an empty result. |
+| `unknown-method` | fails | An unknown method is refused with -32601. |
+| `notification.unanswered` | fails | A notification is not answered. |
+| `parse-error` | fails | A line that is not JSON is answered with -32700 and a null id. |
+| `batch.refused` | warns | A batch is refused with -32600. |
+| `large-line.survives` | fails | After a 4 MiB line that is not a message, the next request is answered. |
+| `survives` | fails | After every check in the session, the server still answers `ping`. |
+| `exits-on-close` | fails | The process exits once its input closes. |
+| `stdout.only-json` | fails | Nothing but protocol lines appears on standard output. |
+| `unprompted-requests` | warns | The server sends no request of its own. |
+| `tools.listed` | fails | `tools/list` answers with a list. Skipped when the server declares no tools. |
+| `tools.names` | fails | Every tool has a name of 1 to 64 letters, digits, `_` or `-`. |
+| `tools.names-unique` | fails | No two tools share a name. |
+| `tools.described` | fails | Every tool has a description. |
+| `tools.input-schema` | fails | Every tool has an object schema for its input. |
+| `tools.hints` | warns | Every tool states all four hints. |
+| `tools.hints-consistent` | fails | No tool is both read-only and destructive. |
+| `tools.titled` | warns | Every tool has a title. |
+| `tools.prefix` | warns | The tool names share a prefix. |
+| `tools.closed-schemas` | warns | Every input schema refuses undeclared arguments. |
+| `tools.unknown-tool` | fails | A call to a tool that does not exist is refused with -32602. |
+| `tools.nameless-call` | fails | A call with no name is refused with -32602. |
+| `resources.listed` | fails | `resources/list` answers with a list when resources are declared. When they are not, it is refused with -32601, and anything else is a warning. |
+| `prompts.listed` | fails | The same, for `prompts/list`. |
+| `resources.unknown` | fails | Reading a resource that does not exist is an error. Made only of a server that declares resources. |
+| `stateless.offered` | warns | Discovery lists the stateless revision. The rest of this group is not run when it does not. |
+| `stateless.discover` | fails | `server/discover` answers with a complete result, capabilities, and how long it may be kept and for whom. |
+| `stateless.server-info` | warns | Results name the server in their metadata. |
+| `stateless.no-ping` | warns | `ping`, which the revision removed, is refused with -32601. |
+| `stateless.tools-list` | fails | `tools/list` answers statelessly. |
+| `stateless.caching-hints` | fails | A listing is marked complete and says how long it may be kept, and for whom. |
+| `stateless.unsupported-revision` | fails | A revision the server does not speak is refused with -32022 and the supported list. |
+| `stateless.no-initialize` | warns | An `initialize` that names the stateless revision is an error: the revision has no opening exchange, and leaves the code to the server. |
+| `stateless.client-capabilities` | fails | A request without the client's capabilities in its metadata is refused with -32602. Every other stateless request the checker sends carries them. |
+| `stateless.unknown-tool` | fails | A call to a tool that does not exist is refused with -32602. |
+| `stateless.listen` | fails | A listening request is acknowledged first, under its own id. A warning when the server does not serve the request at all. |
+| `stateless.listen-filter` | fails | The acknowledgement agrees to no more than was asked. |
+| `stateless.listen-cancelled` | fails | Once cancelled, nothing more is said of the subscription, and the next request is answered. |
+| `stateless.exits-on-close` | fails | The process exits once its input closes. |
+| `probes.envelopes` | warns | Described under *Product probes*. |
+| `probes.ping-during-call` | warns | Described under *A slow call*. |
+| `probes.cancelled-call` | warns | Described under *A slow call*. Skipped when the server did not survive the ping check. |
 
 ## As a library
 

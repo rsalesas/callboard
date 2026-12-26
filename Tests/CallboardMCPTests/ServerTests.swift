@@ -254,6 +254,107 @@ struct ContractTests {
         #expect(tool["annotations"]?["destructiveHint"] == false)
     }
 
+    @Test("a call past the deadline is refused with E_TIMEOUT and told to stop, whatever the engine")
+    func deadline() async throws {
+        let engine = Dawdler()
+        let server = MCPServer(engine: engine, deadline: .milliseconds(40))
+        let began = ContinuousClock.now
+        let reply = try #require(await server.handle(line: request(1, "tools/call", ["name": "heeds"])))
+        #expect(ContinuousClock.now - began < .seconds(2))
+        #expect(reply["result"]?["isError"] == true)
+        #expect(reply["result"]?["structuredContent"]?["code"] == "E_TIMEOUT")
+        // Told to stop, it stopped, and the moment is quiet again.
+        #expect(await server.quiet(within: .seconds(2)))
+        #expect(await engine.stopped == 1)
+        // A call that keeps the deadline is answered as ever.
+        let quick = try #require(await server.handle(line: request(2, "tools/call", ["name": "quick"])))
+        #expect(quick["result"]?["isError"] == false)
+    }
+
+    @Test("no call starts beside one that passed its deadline and has not stopped; while it runs on, the moment is not quiet")
+    func deafPastDeadline() async throws {
+        let engine = Dawdler()
+        let server = MCPServer(engine: engine, deadline: .milliseconds(40))
+        let late = try #require(await server.handle(line: request(1, "tools/call", ["name": "deaf"])))
+        #expect(late["result"]?["structuredContent"]?["code"] == "E_TIMEOUT")
+        #expect(await server.isQuiet == false)
+
+        let refused = try #require(await server.handle(line: request(2, "tools/call", ["name": "quick"])))
+        #expect(refused["result"]?["isError"] == true)
+        #expect(refused["result"]?["structuredContent"]?["code"] == "E_BUSY")
+        #expect(await engine.started == 1, "the second call never reached the engine")
+        // Everything but a call is answered meanwhile.
+        #expect(await server.handle(line: request(3, "ping"))?["result"] != nil)
+
+        #expect(await server.quiet(within: .seconds(3)))
+        let after = try #require(await server.handle(line: request(4, "tools/call", ["name": "quick"])))
+        #expect(after["result"]?["isError"] == false)
+    }
+
+    @Test("a call the host cancels is told to stop, and its answer is still the engine's")
+    func cancelledBeforeDeadline() async throws {
+        let engine = Dawdler()
+        let server = MCPServer(engine: engine, deadline: .seconds(30))
+        let call = Task { await server.handle(line: request(1, "tools/call", ["name": "heeds"])) }
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(2)) }
+        call.cancel()
+        let reply = try #require(await call.value)
+        #expect(reply["result"]?["structuredContent"]?["code"] == "E_STOPPED")
+        #expect(await engine.stopped == 1)
+    }
+
+    @Test("the envelope is sent as structured content as well as text, on the revisions that have the field")
+    func structuredContent() async throws {
+        for (revision, has) in [("2025-11-25", true), ("2025-06-18", true), ("2025-03-26", false), ("2024-11-05", false)] {
+            let engine = FakeEngine()
+            await engine.answer("look", with: ["ok": true, "zeta": 1, "alpha": ["b": 2]])
+            await engine.answer("place", with: ["ok": false, "code": "E_NOT_TODAY", "error": "Not today.", "hint": ""])
+            let server = MCPServer(engine: engine)
+            _ = await server.handle(line: request(1, "initialize", ["protocolVersion": .string(revision)]))
+            for (id, name, failed) in [(2, "look", false), (3, "place", true)] {
+                let reply = try #require(await server.handle(line: request(id, "tools/call", ["name": .string(name)])))
+                let result = try #require(reply["result"])
+                #expect(result["isError"] == .bool(failed), "\(revision)")
+                let text = try JSON.parse(try #require(result["content"]?[0]?["text"]?.stringValue))
+                #expect(text["ok"] == .bool(!failed))
+                #expect((result["structuredContent"] != nil) == has, "\(revision)")
+                if has {
+                    // The same value, keys in the order the engine wrote them.
+                    #expect(result["structuredContent"] == text)
+                    #expect(result["structuredContent"]?.objectValue?.keys == text.objectValue?.keys)
+                    #expect(result.objectValue?.keys == ["content", "structuredContent", "isError"])
+                }
+            }
+        }
+    }
+
+    @Test("outside a session, statelessly, and when the engine is gone, the result is structured too; an image is not in it twice")
+    func structuredContentElsewhere() async throws {
+        let engine = FakeEngine()
+        await engine.answer("look", with: ["ok": true, "data": ["data": "QUJD", "mimeType": "image/png", "bytes": 3]])
+        let server = MCPServer(engine: engine)
+        // No handshake: answered under the newest revision.
+        let early = try #require(await server.handle(line: request(1, "tools/call", ["name": "look"]))?["result"])
+        #expect(early["structuredContent"]?["data"]?["data"] == "<3 bytes, returned as an image>")
+        #expect(early["content"]?[1]?["type"] == "image")
+        #expect(try JSON.parse(try #require(early["content"]?[0]?["text"]?.stringValue)) == early["structuredContent"])
+
+        let meta: JSON = ["io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                          "io.modelcontextprotocol/clientCapabilities": [:]]
+        let stateless = try #require(await server.handle(line:
+            request(2, "tools/call", ["_meta": meta, "name": "look"]))?["result"])
+        #expect(stateless["structuredContent"]?["ok"] == true)
+        #expect(stateless["resultType"] == "complete")
+
+        // An engine that does not answer: no answer at all is still an
+        // Envelope, in both places.
+        let absent = MCPServer(engine: FakeEngine(ready: false))
+        let gone = try #require(await absent.handle(line: request(3, "tools/call", ["name": "export"]))?["result"])
+        #expect(gone["isError"] == true)
+        #expect(gone["structuredContent"]?["ok"] == false)
+        #expect(gone["structuredContent"]?["code"] == .string(EngineError.gone))
+    }
+
     @Test("each sessioned revision is agreed when asked for, and an unknown one gets the newest")
     func revisions() async throws {
         for revision in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
@@ -313,4 +414,38 @@ struct ContractTests {
         #expect(await server.handle(line: #"{"jsonrpc":"2.0","id":7,"result":{}}"#) == nil)
         #expect(await server.handle(line: #"{"jsonrpc":"2.0"}"#) == nil)
     }
+}
+
+/// An engine that is not a tool table, with three tools: one answers at
+/// once, one waits and heeds being told to stop, one waits and does not.
+private actor Dawdler: EngineClient {
+    private(set) var started = 0
+    private(set) var stopped = 0
+
+    func catalogue() -> JSON {
+        let tool = { (name: String) -> JSON in ["name": .string(name), "description": "Waits.", "inputSchema": ["type": "object"]] }
+        return ["server": ["name": "example", "version": "1"], "instructions": "",
+                "tools": [tool("quick"), tool("heeds"), tool("deaf")], "resources": [], "prompts": []]
+    }
+
+    func call(name: String, arguments: JSON) async -> JSON {
+        started += 1
+        switch name {
+        case "heeds":
+            do { try await Task.sleep(for: .seconds(30)) } catch {
+                stopped += 1
+                return ["ok": false, "code": "E_STOPPED", "error": "stopped", "hint": ""]
+            }
+        case "deaf":
+            await withCheckedContinuation { done in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { done.resume() }
+            }
+        default: break
+        }
+        return ["ok": true]
+    }
+
+    func read(uri: String) throws -> JSON { throw EngineError("no resource") }
+    func prompt(name: String, arguments: JSON) throws -> JSON { throw EngineError("no prompt") }
+    func drainUpdates() -> [String] { [] }
 }
