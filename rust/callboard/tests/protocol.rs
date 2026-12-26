@@ -640,3 +640,107 @@ fn the_stateless_revision_has_no_ping_and_says_how_long_a_result_may_be_kept() {
         none
     );
 }
+
+#[test]
+fn a_listening_request_is_acknowledged_with_what_the_server_will_send() {
+    let mut server = server(&scratch("listen"));
+    let updates = server.updates();
+    let server = Arc::new(server);
+    let listen = |id: Value, notifications: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "subscriptions/listen", "params": {
+            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+            "notifications": notifications,
+        } })
+        .to_string()
+    };
+
+    // The first thing said of a subscription is its acknowledgement: a
+    // notification, not a result, carrying the request's id as the
+    // subscription's, and only the kinds this server will send.
+    let ack = ask(
+        &server,
+        &listen(
+            json!("listen-1"),
+            json!({ "toolsListChanged": true, "resourceSubscriptions": ["example://notes"] }),
+        ),
+    );
+    assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
+    assert!(ack.get("id").is_none() && ack.get("result").is_none());
+    assert_eq!(
+        ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        "listen-1"
+    );
+    // The tool list never changes while the server runs, so that kind is
+    // left out; the resource is one a product can announce.
+    assert_eq!(
+        ack["params"]["notifications"],
+        json!({ "resourceSubscriptions": ["example://notes"] })
+    );
+
+    // Asked for nothing it sends, it agrees to nothing, and says so.
+    let ack = ask(
+        &server,
+        &listen(json!(2), json!({ "promptsListChanged": true })),
+    );
+    assert_eq!(
+        ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        2
+    );
+    assert_eq!(ack["params"]["notifications"], json!({}));
+
+    // A listening request with no filter is the caller's mistake.
+    let bare = ask(
+        &server,
+        &request(
+            3,
+            "subscriptions/listen",
+            json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
+        ),
+    );
+    assert_eq!(bare["error"]["code"], -32602);
+
+    // Before the stateless revision there is no such method.
+    let sessioned = ask(
+        &server,
+        &request(4, "subscriptions/listen", json!({ "notifications": {} })),
+    );
+    assert_eq!(sessioned["error"]["code"], -32601);
+
+    // With nobody attached to write to, announcing is harmless.
+    updates.resource_updated("example://notes");
+}
+
+#[test]
+fn only_a_server_that_can_announce_changes_says_it_can() {
+    let meta = json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } });
+    let subscribe = |server: &Arc<Server>| {
+        ask(server, &request(1, "server/discover", meta.clone()))["result"]["capabilities"]
+            ["resources"]["subscribe"]
+            .clone()
+    };
+    // A product that never took the handle cannot announce anything.
+    assert_eq!(subscribe(&example()), false);
+    let mut announcing = server(&scratch("announcing"));
+    let _updates = announcing.updates();
+    let announcing = Arc::new(announcing);
+    assert_eq!(subscribe(&announcing), true);
+    // A session has no listening request, so it is not promised one.
+    let hello = ask(&announcing, &request(2, "initialize", json!({})));
+    assert_eq!(
+        hello["result"]["capabilities"]["resources"]["subscribe"],
+        false
+    );
+    // Asked about resources it cannot announce, it agrees to none.
+    let ack = ask(
+        &example(),
+        &request(
+            3,
+            "subscriptions/listen",
+            json!({
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+                "notifications": { "resourceSubscriptions": ["example://notes"] },
+            }),
+        ),
+    );
+    assert_eq!(ack["params"]["notifications"], json!({}));
+}

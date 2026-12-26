@@ -119,3 +119,103 @@ struct StatelessTests {
         #expect(found["result"]?["ttlMs"] == 0)
     }
 }
+
+private let subscriptionKey = "io.modelcontextprotocol/subscriptionId"
+
+private func listen(_ id: JSON, _ notifications: JSON) -> String {
+    (["jsonrpc": "2.0", "id": id, "method": "subscriptions/listen",
+      "params": stateless(extra: [("notifications", notifications)])] as JSON).stringified()
+}
+
+private func cancel(_ id: JSON) -> String {
+    (["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": id]] as JSON).stringified()
+}
+
+@Suite("subscriptions/listen")
+struct ListenTests {
+    @Test("a listening request is acknowledged with what the server will send, and not answered")
+    func acknowledged() async throws {
+        let server = MCPServer(engine: FakeEngine())
+        #expect(await server.hasSubscriptions == false)
+
+        let ack = try #require(await server.handle(line: listen("listen-1",
+            ["toolsListChanged": true, "resourceSubscriptions": ["example://project"]])))
+        // A notification, carrying the request's id as the subscription's.
+        #expect(ack == [
+            "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+            "params": ["_meta": [subscriptionKey: "listen-1"],
+                       // The tool list never changes while the server runs,
+                       // so that kind is left out.
+                       "notifications": ["resourceSubscriptions": ["example://project"]]],
+        ])
+        // Somebody is waiting now, so the transport has a reason to ask
+        // the engine while the host is quiet.
+        #expect(await server.hasSubscriptions)
+
+        // Asked for nothing it sends, it agrees to nothing, and says so.
+        let none = try #require(await server.handle(line: listen(2, ["promptsListChanged": true])))
+        #expect(none["params"] == ["_meta": [subscriptionKey: 2], "notifications": [:]])
+
+        // A listening request with no filter is the caller's mistake.
+        let bare = try #require(await server.handle(line: request(3, "subscriptions/listen", stateless())))
+        #expect(bare["error"]?["code"]?.numberValue == -32602)
+
+        // Before the stateless revision there is no such method.
+        let sessioned = try #require(await server.handle(line:
+            request(4, "subscriptions/listen", ["notifications": [:]])))
+        #expect(sessioned["error"]?["code"]?.numberValue == -32601)
+
+        // A host asking statelessly is told resource subscriptions are served.
+        let found = try #require(await server.handle(line: request(5, "server/discover", stateless())))
+        #expect(found["result"]?["capabilities"]?["resources"]?["subscribe"] == true)
+    }
+
+    @Test("a change is announced on the subscriptions that asked for it, under each one's id")
+    func announced() async throws {
+        let engine = FakeEngine()
+        let server = MCPServer(engine: engine)
+        _ = await server.handle(line: listen(1, ["resourceSubscriptions": ["example://project"]]))
+        _ = await server.handle(line: listen("two", ["resourceSubscriptions": ["example://project", "example://script"]]))
+
+        await engine.changed("example://project", "example://warnings", "example://project", "example://script")
+        let notifications = await server.flushNotifications()
+        func updated(_ id: JSON, _ uri: String) -> JSON {
+            ["jsonrpc": "2.0", "method": "notifications/resources/updated",
+             "params": ["_meta": [subscriptionKey: id], "uri": .string(uri)]]
+        }
+        // Once each, however often it changed; nothing for what nobody
+        // asked about; nothing on a subscription that did not name it.
+        #expect(notifications == [updated(1, "example://project"),
+                                  updated("two", "example://project"), updated("two", "example://script")])
+        #expect(await server.flushNotifications().isEmpty)
+
+        // Cancelling the request ends its subscription, with no reply.
+        #expect(await server.handle(line: cancel(1)) == nil)
+        await engine.changed("example://project")
+        #expect(await server.flushNotifications() == [updated("two", "example://project")])
+        #expect(await server.handle(line: cancel("two")) == nil)
+        #expect(await server.hasSubscriptions == false)
+        await engine.changed("example://project")
+        #expect(await server.flushNotifications().isEmpty)
+    }
+
+    @Test("a session's subscriptions and a listening request are told apart, and neither loses a change")
+    func besideASession() async throws {
+        let engine = FakeEngine()
+        let server = MCPServer(engine: engine)
+        // Subscribed before the handshake: nothing may be said yet.
+        _ = await server.handle(line: request(1, "resources/subscribe", ["uri": "example://script"]))
+        _ = await server.handle(line: listen(2, ["resourceSubscriptions": ["example://project"]]))
+        await engine.changed("example://script", "example://project")
+        // The listening request is told now, in its own shape…
+        #expect(await server.flushNotifications() == [
+            ["jsonrpc": "2.0", "method": "notifications/resources/updated",
+             "params": ["_meta": [subscriptionKey: 2], "uri": "example://project"]],
+        ])
+        // …and the session after its handshake, in the session's.
+        _ = await server.handle(line: request(3, "initialize", ["protocolVersion": "2025-06-18"]))
+        #expect(await server.flushNotifications() == [
+            ["jsonrpc": "2.0", "method": "notifications/resources/updated", "params": ["uri": "example://script"]],
+        ])
+    }
+}

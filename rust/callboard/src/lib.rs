@@ -37,7 +37,7 @@ pub use product::Product;
 pub use protocol::{SESSIONED_REVISIONS, STATELESS_REVISIONS};
 pub use resource::{Prompt, PromptArgument, Resource};
 pub use schema::Schema;
-pub use server::{Calls, Server};
+pub use server::{Calls, Server, Updates};
 pub use tool::{Args, Call, Hints, Kind, Outcome, Refusal, Reply, Tool, code};
 
 pub use serde_json::{Map, Value, json};

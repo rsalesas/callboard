@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const SUBSCRIPTION_KEY: &str = "io.modelcontextprotocol/subscriptionId";
 const STATELESS: &str = "2026-07-28";
 const SESSIONED: &str = "2025-06-18";
 
@@ -163,22 +164,32 @@ impl Session {
         }
     }
 
-    /// The next answer: a message with a result or an error. Notifications
-    /// and the server's own requests are passed over.
-    fn answer(&mut self, wait: Duration) -> Option<Value> {
+    /// The next message of any kind: an answer, a notification, or a
+    /// request of the server's own.
+    fn message(&mut self, wait: Duration) -> Option<Value> {
         let until = Instant::now() + wait;
         loop {
             let left = until.checked_duration_since(Instant::now())?;
             match self.lines.recv_timeout(left) {
                 Ok(Line::Json(value)) => {
-                    if value.get("method").is_some() {
-                        self.asked += usize::from(value.get("id").is_some());
-                        continue;
-                    }
+                    self.asked +=
+                        usize::from(value.get("method").is_some() && value.get("id").is_some());
                     return Some(value);
                 }
                 Ok(Line::NotJson(line)) => self.stray.push(line),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    /// The next answer: a message with a result or an error. Notifications
+    /// and the server's own requests are passed over.
+    fn answer(&mut self, wait: Duration) -> Option<Value> {
+        let until = Instant::now() + wait;
+        loop {
+            let message = self.message(until.checked_duration_since(Instant::now())?)?;
+            if message.get("method").is_none() {
+                return Some(message);
             }
         }
     }
@@ -786,6 +797,8 @@ fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
         describe(missing.as_ref()),
     );
 
+    listening(&mut session, report);
+
     let (exited, _) = session.close(options.patience);
     report.expect(
         "stateless.exits-on-close",
@@ -793,4 +806,102 @@ fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
         "still running after its input closed",
     );
     Ok(())
+}
+
+/// The stateless revision's listening request (`subscriptions/listen`): it
+/// is acknowledged by a notification and never answered, the
+/// acknowledgement agrees to no more than was asked, and cancelling it ends
+/// it without a reply. The resource named does not exist, so nothing is
+/// ever announced and nothing the server looks after is touched.
+fn listening(session: &mut Session, report: &mut Report) {
+    const LISTEN: i64 = 6;
+    const AFTER: i64 = 7;
+    let asked = json!({
+        "toolsListChanged": true,
+        "resourceSubscriptions": ["callboard-check://no-such-resource"],
+    });
+    session.send(
+        &json!({ "jsonrpc": "2.0", "id": LISTEN, "method": "subscriptions/listen", "params": {
+            "_meta": { VERSION_KEY: STATELESS },
+            "notifications": asked,
+        } })
+        .to_string(),
+    );
+    let wait = session.wait;
+    let first = session.message(wait);
+    if code(first.as_ref()) == Some(-32601) {
+        // The revision does not say a server must serve it; one that does
+        // not cannot tell a host that anything changed.
+        report.add(
+            "stateless.listen",
+            Verdict::Warn,
+            "subscriptions/listen is not served: a host is never told of a change",
+        );
+        return;
+    }
+    let acknowledged = first.as_ref().is_some_and(|message| {
+        message["method"] == "notifications/subscriptions/acknowledged"
+            && message.get("id").is_none()
+            && message["params"]["_meta"][SUBSCRIPTION_KEY] == json!(LISTEN)
+    });
+    report.expect(
+        "stateless.listen",
+        acknowledged,
+        format!(
+            "the first thing said of a subscription is its acknowledgement, a notification carrying the request's id: {}",
+            describe(first.as_ref())
+        ),
+    );
+    if !acknowledged {
+        return;
+    }
+    let agreed = first
+        .as_ref()
+        .map(|message| message["params"]["notifications"].clone())
+        .unwrap_or(Value::Null);
+    let within = agreed.as_object().is_some_and(|agreed| {
+        agreed.iter().all(|(kind, value)| match asked.get(kind) {
+            // No more resources than were named, and no kind not asked for.
+            Some(Value::Array(named)) => value
+                .as_array()
+                .is_some_and(|uris| uris.iter().all(|uri| named.contains(uri))),
+            Some(wanted) => value == wanted,
+            None => false,
+        })
+    });
+    report.expect(
+        "stateless.listen-filter",
+        within,
+        format!("the acknowledgement agrees to more than was asked: {agreed}"),
+    );
+
+    // Cancelled, a subscription ends without a reply, and the next request
+    // is answered as any other.
+    session.send(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": LISTEN } })
+            .to_string(),
+    );
+    session.send(
+        &json!({ "jsonrpc": "2.0", "id": AFTER, "method": "tools/list", "params": { "_meta": { VERSION_KEY: STATELESS } } })
+            .to_string(),
+    );
+    let mut said = Vec::new();
+    let quiet = loop {
+        match session.message(wait) {
+            Some(message) if message.get("id") == Some(&json!(AFTER)) => break said.is_empty(),
+            Some(message) => said.push(message),
+            None => break false,
+        }
+    };
+    report.expect(
+        "stateless.listen-cancelled",
+        quiet,
+        match said.first() {
+            Some(message) => format!(
+                "a cancelled subscription says nothing more: {}",
+                describe(Some(message))
+            ),
+            None => "the request after the cancellation went unanswered".to_owned(),
+        },
+    );
 }

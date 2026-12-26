@@ -174,3 +174,61 @@ fn in_turn_no_tool_starts_beside_one_that_outlived_its_deadline() {
     assert_eq!(host.next()["result"]["structuredContent"]["text"], "later");
     host.hang_up();
 }
+
+#[test]
+fn a_change_is_announced_on_the_subscriptions_that_asked_for_it() {
+    let mut server = server(&scratch("listening"));
+    let updates = server.updates();
+    let mut host = Host::launch(server);
+    let listen = |id: i64, uris: Value| {
+        request(
+            id,
+            "subscriptions/listen",
+            json!({
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+                "notifications": { "resourceSubscriptions": uris },
+            }),
+        )
+    };
+    let subscription = |message: &Value| {
+        message["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"].clone()
+    };
+
+    host.send(&listen(1, json!(["example://notes"])));
+    let ack = host.next();
+    assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
+    assert_eq!(subscription(&ack), 1);
+    host.send(&listen(2, json!(["example://notes", "example://other"])));
+    assert_eq!(subscription(&host.next()), 2);
+
+    // A resource both asked about is announced to each, under its own id.
+    updates.resource_updated("example://notes");
+    let (first, second) = (host.next(), host.next());
+    for message in [&first, &second] {
+        assert_eq!(message["method"], "notifications/resources/updated");
+        assert_eq!(message["params"]["uri"], "example://notes");
+        assert!(message.get("id").is_none());
+    }
+    assert_eq!(subscription(&first), 1);
+    assert_eq!(subscription(&second), 2);
+
+    // One only the second asked about goes to the second alone, and one
+    // nobody asked about goes nowhere.
+    updates.resource_updated("example://other");
+    assert_eq!(subscription(&host.next()), 2);
+    updates.resource_updated("example://unwatched");
+    assert!(host.nothing_for(Duration::from_millis(100)));
+
+    // Cancelling the request ends its subscription, with no reply; the
+    // other goes on, and so does everything else.
+    host.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1 } }).to_string());
+    host.send(&request(3, "tools/list", json!({})));
+    assert_eq!(host.next()["id"], 3);
+    updates.resource_updated("example://notes");
+    assert_eq!(subscription(&host.next()), 2);
+    assert!(host.nothing_for(Duration::from_millis(100)));
+
+    // The handle outlives the server without holding its output open.
+    host.hang_up();
+    updates.resource_updated("example://notes");
+}

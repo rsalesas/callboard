@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::confine::Roots;
 use crate::product::Product;
-use crate::protocol::{self as rpc, SERVER_INFO_KEY, VERSION_KEY};
+use crate::protocol::{self as rpc, SERVER_INFO_KEY, SUBSCRIPTION_KEY, VERSION_KEY};
 use crate::resource::{Prompt, Resource};
 use crate::schema::Schema;
 use crate::tool::{Args, Call, Outcome, Refusal, Reply, Tool, code};
@@ -62,6 +62,106 @@ pub struct Server {
     bare_names: bool,
     resources: Option<(Lister, Reader)>,
     prompts: Vec<(Prompt, Writer)>,
+    updates: Updates,
+    /// Set once a product has taken the handle it announces changes with.
+    announces: bool,
+}
+
+/// One open `subscriptions/listen` request: its id, which is the
+/// subscription's, and the resources it asked to hear about.
+struct Stream {
+    key: String,
+    id: Value,
+    uris: Vec<String>,
+}
+
+/// Writes one line to the host.
+type Sink = Box<dyn Fn(&Value) + Send>;
+
+#[derive(Default)]
+struct Listening {
+    streams: Vec<Stream>,
+    /// There only while a host is served.
+    sink: Option<Sink>,
+}
+
+/// How a product says that a resource changed (revision 2026-07-28,
+/// `subscriptions/listen`). Taken from [`Server::updates`] before the server
+/// is served, and kept by whatever in the product notices the change.
+///
+/// A host that sent a listening request naming the resource is sent
+/// `notifications/resources/updated`, once per such request; a host that did
+/// not is sent nothing. Nothing is kept for later: a change announced while
+/// nobody listens is not announced again.
+#[derive(Clone, Default)]
+pub struct Updates {
+    state: Arc<Mutex<Listening>>,
+}
+
+impl Updates {
+    /// Announces that the resource at `uri` is no longer what a host read.
+    pub fn resource_updated(&self, uri: &str) {
+        let Ok(listening) = self.state.lock() else {
+            return;
+        };
+        let Some(sink) = &listening.sink else { return };
+        for stream in &listening.streams {
+            if stream.uris.iter().any(|watched| watched == uri) {
+                sink(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/resources/updated",
+                    "params": { "_meta": { SUBSCRIPTION_KEY: stream.id }, "uri": uri },
+                }));
+            }
+        }
+    }
+
+    /// Opens a subscription and acknowledges it. The acknowledgement must be
+    /// the first thing said of a subscription, so it is written under the
+    /// same lock an announcement takes. With no host attached it is handed
+    /// back for the caller to deliver.
+    fn open(&self, id: &Value, uris: Vec<String>, acknowledgement: Value) -> Option<Value> {
+        let Ok(mut listening) = self.state.lock() else {
+            return Some(acknowledgement);
+        };
+        let key = id.to_string();
+        listening.streams.retain(|stream| stream.key != key);
+        listening.streams.push(Stream {
+            key,
+            id: id.clone(),
+            uris,
+        });
+        match &listening.sink {
+            Some(sink) => {
+                sink(&acknowledgement);
+                None
+            }
+            None => Some(acknowledgement),
+        }
+    }
+
+    /// Ends the subscription a cancelled request opened, if it opened one.
+    fn close(&self, id: &Value) {
+        if let Ok(mut listening) = self.state.lock() {
+            let key = id.to_string();
+            listening.streams.retain(|stream| stream.key != key);
+        }
+    }
+
+    fn attach(&self, sink: Sink) {
+        if let Ok(mut listening) = self.state.lock() {
+            listening.sink = Some(sink);
+        }
+    }
+
+    /// The host has gone: its subscriptions go with it (the transport
+    /// closing ends them, and nothing is sent), and its output is let go.
+    fn detach(&self) {
+        if let Ok(mut listening) = self.state.lock() {
+            listening.streams.clear();
+            listening.sink = None;
+        }
+    }
 }
 
 /// How long a host may keep a listing that only changes with the build.
@@ -135,7 +235,18 @@ impl Server {
             bare_names: false,
             resources: None,
             prompts: Vec::new(),
+            updates: Updates::default(),
+            announces: false,
         }
+    }
+
+    /// The handle a product announces changed resources with. Taking it is
+    /// what makes the server say it can: a host asking statelessly is told
+    /// that resource subscriptions are served, and a listening request that
+    /// names resources is agreed to (SPEC §5.2).
+    pub fn updates(&mut self) -> Updates {
+        self.announces = true;
+        self.updates.clone()
     }
 
     /// The product's version, as a host is told it.
@@ -312,14 +423,22 @@ impl Server {
         json!({ "name": self.product.command, "title": self.product.name, "version": self.version })
     }
 
+    /// Whether a change to a resource can reach a host: resources are
+    /// served, and the product took the handle that announces them.
+    fn announces_resources(&self) -> bool {
+        self.resources.is_some() && self.announces
+    }
+
     /// Capabilities are derived from what is served, never declared by hand.
-    fn capabilities(&self) -> Value {
+    /// Changes are announced on a listening request, which only the stateless
+    /// revision has, so only a host asking statelessly is told of them.
+    fn capabilities(&self, stateless: bool) -> Value {
         let mut capabilities = Map::new();
         capabilities.insert("tools".into(), json!({ "listChanged": false }));
         if self.resources.is_some() {
             capabilities.insert(
                 "resources".into(),
-                json!({ "subscribe": false, "listChanged": false }),
+                json!({ "subscribe": stateless && self.announces_resources(), "listChanged": false }),
             );
         }
         if !self.prompts.is_empty() {
@@ -366,10 +485,14 @@ impl Server {
         // No id: a notification. Never answered, and never does work.
         let Some(id) = id else {
             if method == "notifications/cancelled"
-                && let Some(in_flight) = in_flight
                 && let Some(request_id) = params.get("requestId")
             {
-                in_flight.cancel(request_id);
+                // A listening request is cancelled as any request is, and
+                // that ends its subscription; no reply is owed for either.
+                self.updates.close(request_id);
+                if let Some(in_flight) = in_flight {
+                    in_flight.cancel(request_id);
+                }
             }
             return Asked::Nothing;
         };
@@ -407,7 +530,7 @@ impl Server {
                 finish(
                     json!({
                         "protocolVersion": rpc::agreed(asked),
-                        "capabilities": self.capabilities(),
+                        "capabilities": self.capabilities(false),
                         "serverInfo": self.server_info(),
                         "instructions": self.instructions,
                     }),
@@ -417,13 +540,49 @@ impl Server {
             "server/discover" => finish(
                 json!({
                     "supportedVersions": rpc::all_revisions(),
-                    "capabilities": self.capabilities(),
+                    "capabilities": self.capabilities(true),
                     "instructions": self.instructions,
                 }),
                 LISTING_TTL,
             ),
             // The stateless revision removed ping; it is answered only before it.
             "ping" if !stateless => finish(json!({}), None),
+            // The stateless revision's one long-lived request: it is
+            // acknowledged with a notification, not answered, and stays open
+            // until the host cancels it or goes. The acknowledgement names
+            // only what will be sent: the lists never change while the
+            // server runs, so those kinds are left out.
+            "subscriptions/listen" if named.is_some() => {
+                let Some(filter) = params.get("notifications").and_then(Value::as_object) else {
+                    return Asked::Reply(rpc::error(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        "subscriptions/listen needs notifications",
+                    ));
+                };
+                let mut agreed = Map::new();
+                let mut uris = Vec::new();
+                if self.announces_resources()
+                    && let Some(asked) = filter
+                        .get("resourceSubscriptions")
+                        .and_then(Value::as_array)
+                {
+                    uris = asked
+                        .iter()
+                        .filter_map(|uri| uri.as_str().map(str::to_owned))
+                        .collect();
+                    agreed.insert("resourceSubscriptions".into(), json!(uris));
+                }
+                let acknowledgement = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/subscriptions/acknowledged",
+                    "params": { "_meta": { SUBSCRIPTION_KEY: id }, "notifications": agreed },
+                });
+                match self.updates.open(id, uris, acknowledgement) {
+                    Some(acknowledgement) => Asked::Reply(acknowledgement),
+                    None => Asked::Nothing,
+                }
+            }
             "tools/list" => finish(json!({ "tools": self.tools_json() }), LISTING_TTL),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
@@ -816,6 +975,13 @@ impl Server {
     {
         let server = Arc::new(self);
         let output = Arc::new(Mutex::new(output));
+        // Announcements leave by the same lock as replies, a line at a time.
+        server.updates.attach(Box::new({
+            let output = output.clone();
+            move |line| {
+                let _ = write_line(&output, line);
+            }
+        }));
         let in_flight = InFlight::default();
         let (queue, jobs) = mpsc::channel::<Job>();
         let jobs = Arc::new(Mutex::new(jobs));
@@ -875,6 +1041,7 @@ impl Server {
         drop(queue);
         in_flight.wait_until_idle(server.patience);
         in_flight.cancel_all();
+        server.updates.detach();
         Ok(())
     }
 }

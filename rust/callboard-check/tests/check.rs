@@ -36,6 +36,13 @@ fn a_server_built_on_the_kit_passes_with_nothing_to_warn_about() {
     assert!(report.passed());
     assert_eq!(verdict(&report, "initialize.each-revision"), Verdict::Pass);
     assert_eq!(verdict(&report, "large-line.survives"), Verdict::Pass);
+    for check in [
+        "stateless.listen",
+        "stateless.listen-filter",
+        "stateless.listen-cancelled",
+    ] {
+        assert_eq!(verdict(&report, check), Verdict::Pass, "{check}");
+    }
     assert!(
         report.count(Verdict::Pass) >= 30,
         "{} checks passed",
@@ -83,4 +90,17 @@ fn a_command_that_cannot_start_is_an_error_not_a_report() {
         patience: Duration::from_secs(1),
     };
     assert!(check(&options).is_err());
+}
+
+#[test]
+fn a_listening_request_handled_wrongly_is_caught() {
+    let report = run("mislistens");
+    // It is acknowledged, under the right id…
+    assert_eq!(verdict(&report, "stateless.listen"), Verdict::Pass);
+    // …but agrees to a kind nobody asked for, and answers once cancelled.
+    assert_eq!(verdict(&report, "stateless.listen-filter"), Verdict::Fail);
+    assert_eq!(
+        verdict(&report, "stateless.listen-cancelled"),
+        Verdict::Fail
+    );
 }

@@ -32,6 +32,13 @@ public actor MCPServer {
     /// filter rather than anything the engine needs to know.
     private var subscribed = Set<String>()
     private var initialised = false
+    /// The open `subscriptions/listen` requests of the stateless revision,
+    /// oldest first: each one's id, which is its subscription's, and the
+    /// resources it asked to hear about.
+    private var listening: [(key: String, id: JSON, uris: Set<String>)] = []
+    /// Changes a session subscribed to that could not be announced yet,
+    /// because its handshake had not happened when they were drained.
+    private var held: [String] = []
 
     private let name: String
     private let version: String
@@ -47,7 +54,7 @@ public actor MCPServer {
 
     /// Whether anybody is waiting to hear about a change — which is the
     /// only time it is worth asking the engine while the host is quiet.
-    public var hasSubscriptions: Bool { initialised && !subscribed.isEmpty }
+    public var hasSubscriptions: Bool { (initialised && !subscribed.isEmpty) || !listening.isEmpty }
 
     /// Handles one line. Returns the reply, or nil for a notification —
     /// which must never be answered.
@@ -76,8 +83,15 @@ public actor MCPServer {
         diagnostic("← \(method)")
 
         guard let id = message["id"], !id.isNull else {
-            // Notifications. `initialized` is the only one that means
-            // anything to us, and it means "carry on".
+            // Notifications, which are never answered. `initialized` means
+            // "carry on". A cancellation means something for one kind of
+            // request only, the one that stays open: it ends the
+            // subscription a listening request began. Calls are answered
+            // one at a time, so there is never another in flight to stop.
+            if method == "notifications/cancelled", let cancelled = params["requestId"] {
+                let key = cancelled.stringified()
+                listening.removeAll { $0.key == key }
+            }
             return nil
         }
 
@@ -110,6 +124,7 @@ public actor MCPServer {
         case "initialize":   return await handleInitialize(id: id, params: params)
         case "server/discover": return await discover(id: id)
         case "ping" where !stateless: return reply(id: id, result: [:])
+        case "subscriptions/listen" where stateless: return listen(id: id, params: params)
         case "tools/list":   return await listing(id: id, key: "tools") { $0.tools }
         case "tools/call":   return await callTool(id: id, params: params)
         case "resources/list": return await listing(id: id, key: "resources") { $0.resources }
@@ -135,6 +150,36 @@ public actor MCPServer {
     /// names who answered: both under `_meta`.
     static let versionKey = "io.modelcontextprotocol/protocolVersion"
     static let serverInfoKey = "io.modelcontextprotocol/serverInfo"
+    /// Where a notification names the listening request it belongs to.
+    static let subscriptionKey = "io.modelcontextprotocol/subscriptionId"
+
+    /// The stateless revision's one long-lived request. It is acknowledged
+    /// with a notification and not answered: what comes back from here is
+    /// the line owed to the host, which for once is not a reply. The
+    /// subscription then stays open until the host cancels the request or
+    /// goes, and its id is the request's.
+    ///
+    /// The acknowledgement names only what will be sent. What a server
+    /// offers is fixed when it starts, so no list ever changes and those
+    /// kinds are left out; a resource is announced when the engine says it
+    /// changed.
+    private func listen(id: JSON, params: JSON) -> JSON {
+        guard let filter = params["notifications"]?.objectValue else {
+            return reply(id: id, code: -32602, message: "subscriptions/listen needs notifications")
+        }
+        var agreed = JSONObject()
+        var uris: [String] = []
+        if let asked = filter["resourceSubscriptions"]?.arrayValue {
+            uris = asked.compactMap(\.stringValue)
+            agreed["resourceSubscriptions"] = .array(uris.map(JSON.string))
+        }
+        // An id used again replaces the subscription it named before.
+        let key = id.stringified()
+        listening.removeAll { $0.key == key }
+        listening.append((key, id, Set(uris)))
+        return ["jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+                "params": ["_meta": [Self.subscriptionKey: id], "notifications": .object(agreed)]]
+    }
 
     /// What a host learns without a session: the revisions spoken, newest
     /// first, and what `initialize` would have told it.
@@ -142,7 +187,7 @@ public actor MCPServer {
         let catalogue = try? await loadCatalogue()
         return reply(id: id, result: [
             "supportedVersions": .array((MCP_STATELESS_VERSIONS + MCP_PROTOCOL_VERSIONS).map(JSON.string)),
-            "capabilities": capabilities(stateless: true),
+            "capabilities": capabilities,
             "instructions": .string(catalogue?.instructions ?? ""),
         ])
     }
@@ -187,12 +232,12 @@ public actor MCPServer {
         (try? await loadCatalogue())?.server ?? ["name": .string(name), "version": .string(version)]
     }
 
-    /// What `initialize` and discovery both say this server can do. The
-    /// stateless revision has no `resources/subscribe`, so a host asking
-    /// statelessly is not told there is one.
-    private func capabilities(stateless: Bool) -> JSON {
+    /// What `initialize` and discovery both say this server can do. A
+    /// change to a resource is announced in either mode: to a session that
+    /// subscribed, and on a listening request that named it.
+    private var capabilities: JSON {
         ["tools": ["listChanged": false],
-         "resources": ["subscribe": .bool(!stateless), "listChanged": false],
+         "resources": ["subscribe": true, "listChanged": false],
          "prompts": ["listChanged": false]]
     }
 
@@ -211,7 +256,7 @@ public actor MCPServer {
         let catalogue = try? await loadCatalogue()
         return reply(id: id, result: [
             "protocolVersion": .string(version),
-            "capabilities": capabilities(stateless: false),
+            "capabilities": capabilities,
             "serverInfo": await serverInfo(),
             "instructions": .string(catalogue?.instructions ?? ""),
         ])
@@ -338,7 +383,7 @@ public actor MCPServer {
     }
 
     /// Turns what the engine says has changed into MCP notifications, for
-    /// the URIs a client actually subscribed to, and hands them to whoever
+    /// the URIs a client actually asked about, and hands them to whoever
     /// owns the pipe. Whether a host forwards them to its agent is the
     /// host's business (S4) — the design assumes it does not, and the agent
     /// rereads.
@@ -347,12 +392,36 @@ public actor MCPServer {
     /// says "this changed, read it again", and saying so twice in a row
     /// tells a host nothing the first did not; a run of edits between two
     /// flushes used to cost one line each.
+    ///
+    /// A session is told of the URIs it subscribed to, once its handshake
+    /// has happened. A listening request is told of the ones it named,
+    /// each notification carrying that request's id, and is never told of
+    /// anything else.
     public func flushNotifications() async -> [JSON] {
-        guard initialised else { return [] }
+        guard initialised || !listening.isEmpty else { return [] }
+        let drained = await engine.drainUpdates()
         var seen = Set<String>()
-        return await engine.drainUpdates()
-            .filter { subscribed.contains($0) && seen.insert($0).inserted }
-            .map { ["jsonrpc": "2.0", "method": "notifications/resources/updated", "params": ["uri": .string($0)]] }
+        let changed = (held + drained).filter { seen.insert($0).inserted }
+        held = []
+
+        var notifications: [JSON] = []
+        let sessioned = changed.filter(subscribed.contains)
+        if initialised {
+            notifications += sessioned.map {
+                ["jsonrpc": "2.0", "method": "notifications/resources/updated", "params": ["uri": .string($0)]]
+            }
+        } else {
+            // Drained on a listening request's account before the session
+            // shook hands: kept, so the session loses nothing by waiting.
+            held = sessioned
+        }
+        for stream in listening {
+            notifications += changed.filter(stream.uris.contains).map {
+                ["jsonrpc": "2.0", "method": "notifications/resources/updated",
+                 "params": ["_meta": [Self.subscriptionKey: stream.id], "uri": .string($0)]]
+            }
+        }
+        return notifications
     }
 
     // MARK: - Prompts

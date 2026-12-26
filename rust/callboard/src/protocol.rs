@@ -11,6 +11,8 @@ pub const STATELESS_REVISIONS: [&str; 1] = ["2026-07-28"];
 /// Where a stateless request names its revision, under `params._meta`.
 pub(crate) const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 pub(crate) const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+/// Where a notification names the listening request it belongs to.
+pub(crate) const SUBSCRIPTION_KEY: &str = "io.modelcontextprotocol/subscriptionId";
 
 pub(crate) const PARSE_ERROR: i64 = -32700;
 pub(crate) const INVALID_REQUEST: i64 = -32600;
