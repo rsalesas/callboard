@@ -45,7 +45,7 @@ fn use_before_initialize_is_tolerated() {
 fn every_listed_tool_says_what_it_is() {
     let reply = ask(&example(), &request(1, "tools/list", json!({})));
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     for tool in tools {
         assert!(tool["name"].as_str().unwrap().starts_with("example_"));
         assert!(!tool["title"].as_str().unwrap().is_empty());
@@ -66,10 +66,10 @@ fn every_listed_tool_says_what_it_is() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"].get("$schema").is_none());
     }
-    assert_eq!(tools[2]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[3]["annotations"]["readOnlyHint"], false);
     // A path is published as a plain string.
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["file"],
+        tools[6]["inputSchema"]["properties"]["file"],
         json!({ "type": "string" })
     );
 }
@@ -223,7 +223,7 @@ fn a_stateless_request_is_answered_without_an_opening_exchange() {
         reply["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
         "example"
     );
-    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 10);
 
     let reply = ask(&server, &request(2, "tools/list", meta("2031-01-01")));
     assert_eq!(reply["error"]["code"], -32022);
@@ -452,4 +452,128 @@ fn a_product_with_published_names_may_keep_them() {
     });
     let reply = ask(&Arc::new(server), &call(1, "list", json!({})));
     assert_eq!(reply["result"]["structuredContent"]["ok"], true);
+}
+
+#[test]
+fn a_given_schema_is_published_as_it_stands_and_the_type_does_the_checking() {
+    let server = example();
+    let listed = ask(&server, &request(1, "tools/list", json!({})));
+    let schema = &listed["result"]["tools"][0]["inputSchema"];
+    assert_eq!(listed["result"]["tools"][0]["name"], "example_sum");
+    assert!(
+        schema.get("$schema").is_none(),
+        "the dialect marker is not published"
+    );
+    assert_eq!(schema["required"], json!(["left", "right"]));
+
+    let reply = ask(
+        &server,
+        &call(2, "example_sum", json!({ "left": 2, "right": 3 })),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({ "ok": true, "sum": 5 })
+    );
+    let error = |arguments: Value| {
+        let reply = ask(&server, &call(3, "example_sum", arguments));
+        assert_eq!(
+            reply["result"]["structuredContent"]["code"],
+            "E_INVALID_ARGUMENTS"
+        );
+        reply["result"]["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(error(json!({ "left": 2 })), "arguments: missing \"right\"");
+    assert_eq!(
+        error(json!({ "left": 2, "right": 3, "x": 1 })),
+        "arguments: unknown property \"x\""
+    );
+    assert!(
+        error(json!({ "left": 2, "right": "3" })).starts_with("arguments: invalid type: string")
+    );
+}
+
+#[test]
+fn resources_are_listed_and_read_and_an_unknown_one_is_a_protocol_error() {
+    let server = example();
+    let hello = ask(&server, &request(1, "initialize", json!({})));
+    assert_eq!(
+        hello["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
+    let listed = ask(&server, &request(2, "resources/list", json!({})));
+    assert_eq!(listed["result"]["resources"][0]["uri"], "example://notes");
+    let read = ask(
+        &server,
+        &request(3, "resources/read", json!({ "uri": "example://notes" })),
+    );
+    assert_eq!(
+        read["result"]["contents"][0],
+        json!({ "uri": "example://notes", "mimeType": "text/markdown", "text": "# Notes" })
+    );
+    let unknown = ask(
+        &server,
+        &request(4, "resources/read", json!({ "uri": "example://nope" })),
+    );
+    assert_eq!(unknown["error"]["code"], -32602);
+    let broken = ask(
+        &server,
+        &request(5, "resources/read", json!({ "uri": "example://broken" })),
+    );
+    assert_eq!(broken["error"]["code"], -32603);
+    assert_eq!(broken["error"]["message"], "E_NOT_TODAY: Not today.");
+}
+
+#[test]
+fn a_prompt_is_listed_and_written_and_wants_its_required_arguments() {
+    let server = example();
+    let listed = ask(&server, &request(1, "prompts/list", json!({})));
+    assert_eq!(
+        listed["result"]["prompts"][0]["arguments"][0]["required"],
+        true
+    );
+    let got = ask(
+        &server,
+        &request(
+            2,
+            "prompts/get",
+            json!({ "name": "example_start", "arguments": { "note": "rain" } }),
+        ),
+    );
+    assert_eq!(
+        got["result"]["messages"][0]["content"]["text"],
+        "Begin with: rain"
+    );
+    assert_eq!(
+        ask(
+            &server,
+            &request(3, "prompts/get", json!({ "name": "example_start" }))
+        )["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        ask(
+            &server,
+            &request(4, "prompts/get", json!({ "name": "nope" }))
+        )["error"]["code"],
+        -32602
+    );
+}
+
+#[test]
+fn a_server_with_no_resources_or_prompts_does_not_claim_them() {
+    let server = Arc::new(Server::new(product()));
+    let hello = ask(&server, &request(1, "initialize", json!({})));
+    assert!(hello["result"]["capabilities"].get("resources").is_none());
+    assert!(hello["result"]["capabilities"].get("prompts").is_none());
+    assert_eq!(
+        ask(&server, &request(2, "resources/list", json!({})))["error"]["code"],
+        -32601
+    );
+    assert_eq!(
+        ask(&server, &request(3, "prompts/list", json!({})))["error"]["code"],
+        -32601
+    );
 }

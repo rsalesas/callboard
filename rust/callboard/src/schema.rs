@@ -44,6 +44,14 @@ pub enum Schema {
         options: Vec<Schema>,
         description: Option<String>,
     },
+    /// A JSON Schema the product already has, published as it stands. The kit
+    /// checks only what it can check without interpreting it: that required
+    /// properties are present and, where the schema is closed, that no other
+    /// is. The rest is checked when the tool reads its arguments as a type
+    /// ([`crate::Args::parse`]).
+    Given {
+        schema: Value,
+    },
     /// An object or an array of any shape: a document the tool reads itself.
     Structure {
         description: Option<String>,
@@ -128,6 +136,15 @@ impl Schema {
         }
     }
 
+    /// A schema generated elsewhere, for an object. Panics if it is not one.
+    pub fn given(schema: Value) -> Self {
+        assert!(
+            schema.get("type").and_then(Value::as_str) == Some("object"),
+            "a given schema describes a tool's arguments, so its type is \"object\""
+        );
+        Schema::Given { schema }
+    }
+
     pub fn structure() -> Self {
         Schema::Structure { description: None }
     }
@@ -156,6 +173,12 @@ impl Schema {
             | Schema::Structure { description }
             | Schema::Any { description }
             | Schema::Path { description, .. } => description,
+            Schema::Given { schema } => {
+                if let Some(object) = schema.as_object_mut() {
+                    object.insert("description".into(), json!(text));
+                }
+                return self;
+            }
         };
         *slot = Some(text.to_owned());
         self
@@ -301,6 +324,13 @@ impl Schema {
                     Value::Array(options.iter().map(Schema::to_json).collect()),
                 );
             }
+            Schema::Given { schema } => {
+                // The dialect marker is the one key strict hosts are known to
+                // refuse; the rest is the product's and goes out untouched.
+                let mut published = schema.as_object().cloned().unwrap_or_default();
+                published.remove("$schema");
+                return Value::Object(published);
+            }
             Schema::Structure { description } => {
                 out.insert("type".into(), json!(["object", "array"]));
                 describe(&mut out, description);
@@ -407,6 +437,29 @@ impl Schema {
                     .any(|option| option.validate(value, at).is_ok())
                 {
                     return Err(fail("matches none of the accepted shapes".into()));
+                }
+            }
+            Schema::Given { schema } => {
+                let Some(object) = value.as_object() else {
+                    return Err(fail("expected an object".into()));
+                };
+                let names = |key: &str| -> Vec<&str> {
+                    schema
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .map(|list| list.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default()
+                };
+                for name in names("required") {
+                    if !object.contains_key(name) {
+                        return Err(fail(format!("missing \"{name}\"")));
+                    }
+                }
+                if schema.get("additionalProperties") == Some(&Value::Bool(false))
+                    && let Some(properties) = schema.get("properties").and_then(Value::as_object)
+                    && let Some(unknown) = object.keys().find(|key| !properties.contains_key(*key))
+                {
+                    return Err(fail(format!("unknown property \"{unknown}\"")));
                 }
             }
             Schema::Structure { .. } => {

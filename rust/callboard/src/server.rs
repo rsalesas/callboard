@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::confine::Roots;
 use crate::product::Product;
 use crate::protocol::{self as rpc, SERVER_INFO_KEY, VERSION_KEY};
+use crate::resource::{Prompt, Resource};
 use crate::schema::Schema;
 use crate::tool::{Args, Call, Outcome, Refusal, Reply, Tool, code};
 
@@ -33,6 +34,10 @@ pub enum Calls {
     /// Up to this many at once; replies leave as they finish.
     Together(usize),
 }
+
+type Lister = Arc<dyn Fn() -> Vec<Resource> + Send + Sync>;
+type Reader = Arc<dyn Fn(&str, &Call) -> Option<Result<String, Refusal>> + Send + Sync>;
+type Writer = Arc<dyn Fn(&Map<String, Value>, &Call) -> Result<String, Refusal> + Send + Sync>;
 
 struct Entry {
     tool: Tool,
@@ -55,6 +60,29 @@ pub struct Server {
     exports: Option<PathBuf>,
     stamp: bool,
     bare_names: bool,
+    resources: Option<(Lister, Reader)>,
+    prompts: Vec<(Prompt, Writer)>,
+}
+
+/// What a job is to do.
+enum Work {
+    Tool {
+        entry: usize,
+        arguments: Map<String, Value>,
+    },
+    Read {
+        uri: String,
+    },
+    Prompt {
+        index: usize,
+        arguments: Map<String, Value>,
+    },
+}
+
+/// What a job produced: a tool's reply, or a plain result or protocol error.
+enum Done {
+    Tool(Reply),
+    Plain(Result<Value, (i64, String)>),
 }
 
 /// What became of one call.
@@ -62,7 +90,7 @@ struct Ran {
     /// The line to send; none when the host cancelled the call.
     reply: Option<Value>,
     /// Set when the call passed its deadline and its tool has not returned.
-    left_running: Option<Receiver<Reply>>,
+    left_running: Option<Receiver<Done>>,
 }
 
 /// What one line asks for.
@@ -77,8 +105,9 @@ enum Asked {
 
 struct Job {
     id: Value,
-    entry: usize,
-    arguments: Map<String, Value>,
+    /// What is running, for a person: the tool's name, or what was read.
+    name: String,
+    work: Work,
     stateless: bool,
     call: Call,
 }
@@ -99,6 +128,8 @@ impl Server {
             exports: None,
             stamp: false,
             bare_names: false,
+            resources: None,
+            prompts: Vec::new(),
         }
     }
 
@@ -220,6 +251,34 @@ impl Server {
         self
     }
 
+    /// Serves resources: `list` says what there is now, and `read` returns
+    /// one's text, or `None` for an address it does not know. What is
+    /// listed may change between calls; nothing is cached here.
+    pub fn resources<L, R>(mut self, list: L, read: R) -> Self
+    where
+        L: Fn() -> Vec<Resource> + Send + Sync + 'static,
+        R: Fn(&str, &Call) -> Option<Result<String, Refusal>> + Send + Sync + 'static,
+    {
+        self.resources = Some((Arc::new(list), Arc::new(read)));
+        self
+    }
+
+    /// Adds a prompt: `write` returns the message for the arguments given.
+    pub fn prompt<F>(&mut self, prompt: Prompt, write: F) -> &mut Self
+    where
+        F: Fn(&Map<String, Value>, &Call) -> Result<String, Refusal> + Send + Sync + 'static,
+    {
+        assert!(
+            self.prompts
+                .iter()
+                .all(|(existing, _)| existing.name != prompt.name),
+            "prompt \"{}\" is registered twice",
+            prompt.name
+        );
+        self.prompts.push((prompt, Arc::new(write)));
+        self
+    }
+
     /// A short digest of the tool list as published. It changes whenever what
     /// a host would be told changes.
     pub fn fingerprint(&self) -> String {
@@ -250,7 +309,18 @@ impl Server {
 
     /// Capabilities are derived from what is served, never declared by hand.
     fn capabilities(&self) -> Value {
-        json!({ "tools": { "listChanged": false } })
+        let mut capabilities = Map::new();
+        capabilities.insert("tools".into(), json!({ "listChanged": false }));
+        if self.resources.is_some() {
+            capabilities.insert(
+                "resources".into(),
+                json!({ "subscribe": false, "listChanged": false }),
+            );
+        }
+        if !self.prompts.is_empty() {
+            capabilities.insert("prompts".into(), json!({ "listChanged": false }));
+        }
+        Value::Object(capabilities)
     }
 
     // ── One line in ─────────────────────────────────────────────────────
@@ -383,8 +453,87 @@ impl Server {
                 };
                 Asked::Run(Job {
                     id: id.clone(),
-                    entry,
-                    arguments,
+                    name: name.to_owned(),
+                    work: Work::Tool { entry, arguments },
+                    stateless,
+                    call: Call::new(),
+                })
+            }
+            "resources/list" if self.resources.is_some() => {
+                let listed = self
+                    .resources
+                    .as_ref()
+                    .map(|(list, _)| list())
+                    .unwrap_or_default();
+                let listed: Vec<Value> = listed.iter().map(Resource::to_json).collect();
+                finish(json!({ "resources": listed }), false)
+            }
+            "resources/templates/list" if self.resources.is_some() => {
+                finish(json!({ "resourceTemplates": [] }), true)
+            }
+            "resources/read" if self.resources.is_some() => {
+                let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                    return Asked::Reply(rpc::error(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        "resources/read needs a uri",
+                    ));
+                };
+                Asked::Run(Job {
+                    id: id.clone(),
+                    name: uri.to_owned(),
+                    work: Work::Read {
+                        uri: uri.to_owned(),
+                    },
+                    stateless,
+                    call: Call::new(),
+                })
+            }
+            "prompts/list" if !self.prompts.is_empty() => {
+                let listed: Vec<Value> = self
+                    .prompts
+                    .iter()
+                    .map(|(prompt, _)| prompt.to_json())
+                    .collect();
+                finish(json!({ "prompts": listed }), true)
+            }
+            "prompts/get" if !self.prompts.is_empty() => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let Some(index) = self
+                    .prompts
+                    .iter()
+                    .position(|(prompt, _)| prompt.name == name)
+                else {
+                    return Asked::Reply(rpc::error(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        &format!("Unknown prompt: {name}"),
+                    ));
+                };
+                let arguments = params
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(missing) = self.prompts[index]
+                    .0
+                    .arguments
+                    .iter()
+                    .find(|a| a.required && !arguments.contains_key(&a.name))
+                {
+                    return Asked::Reply(rpc::error(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        &format!("{name} needs \"{}\"", missing.name),
+                    ));
+                }
+                Asked::Run(Job {
+                    id: id.clone(),
+                    name: name.to_owned(),
+                    work: Work::Prompt { index, arguments },
                     stateless,
                     call: Call::new(),
                 })
@@ -418,49 +567,115 @@ impl Server {
 
     // ── One tool call ───────────────────────────────────────────────────
 
-    /// Checks the arguments, runs the tool on a thread of its own, and waits
-    /// for it up to the deadline.
-    fn run(self: &Arc<Self>, job: &Job) -> Ran {
-        let entry = &self.entries[job.entry];
-        let answer =
-            |reply: Reply| Some(rpc::result(&job.id, self.tool_result(reply, job.stateless)));
-        let arguments = Value::Object(job.arguments.clone());
-        if let Err(refusal) = entry.schema.validate(&arguments, "arguments") {
-            return Ran {
-                reply: answer(Err(refusal).into()),
-                left_running: None,
-            };
+    /// Turns what a job produced into the line to send.
+    fn answer(&self, job: &Job, done: Done) -> Value {
+        match done {
+            Done::Tool(reply) => rpc::result(&job.id, self.tool_result(reply, job.stateless)),
+            Done::Plain(Ok(value)) => rpc::result(
+                &job.id,
+                if job.stateless {
+                    self.complete(value, false)
+                } else {
+                    value
+                },
+            ),
+            Done::Plain(Err((code, message))) => rpc::error(&job.id, code, &message),
         }
+    }
 
-        let args = Args::new(
-            job.arguments.clone(),
-            entry.schema.clone(),
-            Arc::new(self.roots.clone()),
-        );
-        let handler = entry.handler.clone();
+    /// A failure of the kit's own, in the shape of what was asked: a refusal
+    /// for a tool call, a protocol error for anything else.
+    fn failure(job: &Job, refusal: Refusal) -> Done {
+        match job.work {
+            Work::Tool { .. } => Done::Tool(Err(refusal).into()),
+            _ => Done::Plain(Err((rpc::INTERNAL_ERROR, refusal.to_string()))),
+        }
+    }
+
+    /// Checks a tool's arguments, runs the work on a thread of its own, and
+    /// waits for it up to the deadline.
+    fn run(self: &Arc<Self>, job: &Job) -> Ran {
+        let finished_now = |done: Done| Ran {
+            reply: Some(self.answer(job, done)),
+            left_running: None,
+        };
         let call = job.call.clone();
+        let work: Box<dyn FnOnce() -> Done + Send> = match &job.work {
+            Work::Tool { entry, arguments } => {
+                let entry = &self.entries[*entry];
+                if let Err(refusal) = entry
+                    .schema
+                    .validate(&Value::Object(arguments.clone()), "arguments")
+                {
+                    return finished_now(Done::Tool(Err(refusal).into()));
+                }
+                let args = Args::new(
+                    arguments.clone(),
+                    entry.schema.clone(),
+                    Arc::new(self.roots.clone()),
+                );
+                let handler = entry.handler.clone();
+                Box::new(move || Done::Tool(handler(&args, &call)))
+            }
+            Work::Read { uri } => {
+                let Some((list, read)) = self.resources.clone() else {
+                    return finished_now(Done::Plain(Err((
+                        rpc::METHOD_NOT_FOUND,
+                        "No resources".into(),
+                    ))));
+                };
+                let uri = uri.clone();
+                Box::new(move || {
+                    Done::Plain(match read(&uri, &call) {
+                        None => Err((rpc::INVALID_PARAMS, format!("Unknown resource: {uri}"))),
+                        Some(Err(refusal)) => Err((rpc::INTERNAL_ERROR, refusal.to_string())),
+                        Some(Ok(text)) => {
+                            let mime = list()
+                                .into_iter()
+                                .find(|resource| resource.uri == uri)
+                                .map_or_else(
+                                    || "text/plain".to_owned(),
+                                    |resource| resource.mime_type,
+                                );
+                            Ok(
+                                json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] }),
+                            )
+                        }
+                    })
+                })
+            }
+            Work::Prompt { index, arguments } => {
+                let (prompt, write) = &self.prompts[*index];
+                let (description, write, arguments) =
+                    (prompt.description.clone(), write.clone(), arguments.clone());
+                Box::new(move || {
+                    Done::Plain(match write(&arguments, &call) {
+                        Err(refusal) => Err((rpc::INTERNAL_ERROR, refusal.to_string())),
+                        Ok(text) => Ok(json!({
+                            "description": description,
+                            "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+                        })),
+                    })
+                })
+            }
+        };
+
         let (done, finished) = mpsc::channel();
-        let name = entry.tool.name.clone();
+        let name = job.name.clone();
         thread::Builder::new()
             .name(name.clone())
             .spawn(move || {
-                // A panic in a tool is a refusal, not the end of the session.
-                let reply = catch_unwind(AssertUnwindSafe(|| handler(&args, &call)))
-                    .unwrap_or_else(|panic| {
-                        let why = panic
-                            .downcast_ref::<String>()
-                            .map(String::as_str)
-                            .or_else(|| panic.downcast_ref::<&str>().copied())
-                            .unwrap_or("a panic");
-                        Err(Refusal::new(
-                            code::INTERNAL,
-                            &format!("{name} failed unexpectedly ({why})"),
-                        ))
-                        .into()
-                    });
-                let _ = done.send(reply);
+                // A panic is caught and answered, not the end of the session.
+                let _ = done.send(catch_unwind(AssertUnwindSafe(work)).map_err(|panic| {
+                    panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("a panic")
+                        .to_owned()
+                }));
             })
-            .expect("a thread for the tool call");
+            .expect("a thread for the call");
 
         match finished.recv_timeout(self.deadline) {
             // A cancelled call sends no reply.
@@ -468,41 +683,45 @@ impl Server {
                 reply: None,
                 left_running: None,
             },
-            Ok(reply) => Ran {
-                reply: answer(reply),
-                left_running: None,
-            },
+            Ok(Ok(done)) => finished_now(done),
+            Ok(Err(why)) => finished_now(Self::failure(
+                job,
+                Refusal::new(
+                    code::INTERNAL,
+                    &format!("{} failed unexpectedly ({why})", job.name),
+                ),
+            )),
             Err(RecvTimeoutError::Timeout) => {
-                // Tell the tool to stop. If the flag was already set, the host
+                // Tell the work to stop. If the flag was already set, the host
                 // cancelled first and wants no reply.
                 let cancelled_first = job.call.cancelled.swap(true, Ordering::SeqCst);
                 let refusal = Refusal::new(
                     code::TIMEOUT,
                     &format!(
                         "{} did not finish within {} s",
-                        entry.tool.name,
+                        job.name,
                         self.deadline.as_secs()
                     ),
                 );
+                let (relay, left_running) = mpsc::channel();
+                thread::spawn(move || {
+                    if let Ok(Ok(done)) = finished.recv() {
+                        let _ = relay.send(done);
+                    }
+                });
                 Ran {
-                    reply: if cancelled_first {
-                        None
-                    } else {
-                        answer(Err(refusal).into())
-                    },
-                    left_running: Some(finished),
+                    reply: (!cancelled_first)
+                        .then(|| self.answer(job, Self::failure(job, refusal))),
+                    left_running: Some(left_running),
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => Ran {
-                reply: answer(
-                    Err(Refusal::new(
-                        code::INTERNAL,
-                        &format!("{} ended without an answer", entry.tool.name),
-                    ))
-                    .into(),
+            Err(RecvTimeoutError::Disconnected) => finished_now(Self::failure(
+                job,
+                Refusal::new(
+                    code::INTERNAL,
+                    &format!("{} ended without an answer", job.name),
                 ),
-                left_running: None,
-            },
+            )),
         }
     }
 
@@ -657,7 +876,7 @@ fn dispatch<W: Write>(
     // A call that passed its deadline while its tool kept running. In turn
     // means no tool starts beside another, so the next call waits for it, and
     // is refused rather than started if it outlasts that call's deadline too.
-    let mut runaway: Option<(String, Receiver<Reply>)> = None;
+    let mut runaway: Option<(String, Receiver<Done>)> = None;
     loop {
         // Holding the lock while waiting is the queue: whoever holds it takes
         // the next job, and the others wait their turn for the lock.
@@ -678,8 +897,8 @@ fn dispatch<W: Write>(
                 .hint("Try again later.");
                 in_flight.end(&job);
                 if !job.call.is_cancelled() {
-                    let reply = server.tool_result(Err(refusal).into(), job.stateless);
-                    let _ = write_line(output, &rpc::result(&job.id, reply));
+                    let _ =
+                        write_line(output, &server.answer(&job, Server::failure(&job, refusal)));
                 }
                 continue;
             }
@@ -693,7 +912,7 @@ fn dispatch<W: Write>(
         if server.calls == Calls::InTurn
             && let Some(finished) = ran.left_running
         {
-            runaway = Some((server.entries[job.entry].tool.name.clone(), finished));
+            runaway = Some((job.name.clone(), finished));
         }
     }
 }

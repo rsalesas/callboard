@@ -27,6 +27,7 @@
 mod confine;
 mod product;
 mod protocol;
+mod resource;
 mod schema;
 mod server;
 mod tool;
@@ -34,6 +35,7 @@ mod tool;
 pub use confine::{Roots, confine};
 pub use product::Product;
 pub use protocol::{SESSIONED_REVISIONS, STATELESS_REVISIONS};
+pub use resource::{Prompt, PromptArgument, Resource};
 pub use schema::Schema;
 pub use server::{Calls, Server};
 pub use tool::{Args, Call, Hints, Kind, Outcome, Refusal, Reply, Tool, code};

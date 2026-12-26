@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
-use callboard::{Kind, Product, Refusal, Reply, Schema, Server, Tool, Value, json};
+use callboard::{
+    Kind, Product, Prompt, Refusal, Reply, Resource, Schema, Server, Tool, Value, json,
+};
 
 pub static WROTE: AtomicU32 = AtomicU32::new(0);
 
@@ -29,7 +31,55 @@ pub fn server(project: &Path) -> Server {
     let mut server = Server::new(product())
         .version("1.2.3")
         .instructions("An example.")
-        .root("project", project);
+        .root("project", project)
+        .resources(
+            || {
+                vec![Resource::new(
+                    "example://notes",
+                    "notes",
+                    "The notes.",
+                    "text/markdown",
+                )]
+            },
+            |uri, _| match uri {
+                "example://notes" => Some(Ok("# Notes".to_owned())),
+                "example://broken" => Some(Err(Refusal::new("E_NOT_TODAY", "Not today."))),
+                _ => None,
+            },
+        );
+    server.prompt(
+        Prompt::new("example_start", "Start from a note.").required("note", "The note."),
+        |arguments, _| {
+            Ok(format!(
+                "Begin with: {}",
+                arguments["note"].as_str().unwrap_or_default()
+            ))
+        },
+    );
+    #[derive(serde::Deserialize)]
+    struct Sum {
+        left: i64,
+        right: i64,
+    }
+    server.tool(
+        Tool::new(
+            "example_sum",
+            "Sum",
+            "Adds two integers, read as a type.",
+            Kind::Read,
+        )
+        .input(Schema::given(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": { "left": { "type": "integer" }, "right": { "type": "integer" } },
+            "required": ["left", "right"],
+            "additionalProperties": false,
+        }))),
+        |args, _| {
+            let sum: Sum = args.parse()?;
+            Ok(json!({ "sum": sum.left + sum.right }))
+        },
+    );
     server.tool(
         Tool::new("example_echo", "Echo", "Returns the text it is given.", Kind::Read).input(
             Schema::object()
