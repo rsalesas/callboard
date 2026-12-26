@@ -1,10 +1,23 @@
 // The pipe a host holds (§10.1, D9): a line in, a line out.
 //
-// One request at a time, in the order they arrive. A host's stdio transport
-// is one pipe, and serialising keeps replies in order — which also means a
-// slow call cannot be overtaken by a fast one. Everything that is written
-// is written by the one loop below, so two lines can never interleave, and
+// Requests are answered in the order they arrive, with one exception
+// (§5.4): while a call is running — a tool, a resource being read, a prompt
+// being written — the pipe is still read, so that `ping` is answered and a
+// cancellation is heard. Everything else that arrives meanwhile waits its
+// turn behind the call, which is what keeps replies in order and keeps the
+// engine from being asked two things at once. Everything that is written is
+// written by the one loop below, so two lines can never interleave, and
 // stdout carries protocol lines and nothing else.
+//
+// ## How a call runs beside the loop
+//
+// A call is handed to a single worker task, which runs one at a time and
+// sends its reply back as an event in the loop's own queue. The loop is
+// therefore free to take the next line. If that line is a `ping`, it is
+// answered at once: the server answers it without the engine. If it is a
+// cancellation naming a call that is running or waiting, the call's task
+// is cancelled and its reply is dropped, as the protocol asks. Anything
+// else joins the worker's queue.
 //
 // ## How stdin is read, and why not `FileHandle.bytes.lines`
 //
@@ -22,8 +35,8 @@
 // threads for the life of the process; a plain `read` rather than a
 // readability handler because its end conditions are the ones we want and
 // no others: `0` is the host closing the pipe, `EINTR` is retried, anything
-// else is treated as the pipe being gone. The stream is finished *after*
-// the lines already read have been yielded, so `printf … | <command>` —
+// else is treated as the pipe being gone. The end of input is an event *after*
+// the lines already read, and the loop ends only when their replies are out, so `printf … | <command>` —
 // which is how CI drives it — gets every reply before the process exits,
 // and a final line with no newline after it is still a line.
 //
@@ -57,7 +70,24 @@ public struct StdioTransport: Sendable {
     private enum Event: Sendable {
         case line([UInt8])
         case tick
+        /// The worker finished one message; its reply, if one is owed.
+        case answered(JSON?)
+        /// The host closed its end. What is queued is still answered.
+        case inputClosed
+        /// The worker has nothing left, and nothing more is coming.
+        case drained
     }
+
+    /// The call the worker is running, and the requests a host has
+    /// cancelled that have not yet been answered or dropped.
+    private struct Calls: Sendable {
+        var running: (key: String, task: Task<JSON?, Never>)?
+        var cancelled = Set<String>()
+    }
+
+    /// The methods that are run beside the loop, because they may take as
+    /// long as the product likes. The same three the crate runs so.
+    private static let calls: Set<String> = ["tools/call", "resources/read", "prompts/get"]
 
     /// Serves until the input closes or the output cannot be written —
     /// either way the host has gone, and its server goes with it (§4.3).
@@ -68,6 +98,42 @@ public struct StdioTransport: Sendable {
 
         let (events, continuation) = AsyncStream<Event>.makeStream()
         startReader(continuation)
+
+        // The worker: one message at a time, in the order given.
+        let (work, queue) = AsyncStream<JSON>.makeStream()
+        let calls = OSAllocatedUnfairLock(initialState: Calls())
+        let worker = Task {
+            for await message in work {
+                guard let key = message["id"].flatMap({ $0.isNull ? nil : $0.stringified() }) else {
+                    continuation.yield(.answered(await server.handle(message: message)))
+                    continue
+                }
+                // Cancelled while it waited: it is never started.
+                if calls.withLock({ $0.cancelled.remove(key) != nil }) {
+                    continuation.yield(.answered(nil))
+                    continue
+                }
+                let task = Task { await server.handle(message: message) }
+                calls.withLock { state in
+                    state.running = (key, task)
+                    if state.cancelled.contains(key) { task.cancel() }
+                }
+                let reply = await task.value
+                // Cancelled while it ran: no reply is owed, and none is sent.
+                let dropped = calls.withLock { state in
+                    state.running = nil
+                    return state.cancelled.remove(key) != nil
+                }
+                continuation.yield(.answered(dropped ? nil : reply))
+            }
+            continuation.yield(.drained)
+        }
+        defer {
+            queue.finish()
+            worker.cancel()
+        }
+        /// Messages handed to the worker and not yet answered.
+        var waiting = 0
 
         // At most one tick waits in the queue at a time, however long the
         // request in front of it takes: an export does not come back to a
@@ -81,10 +147,49 @@ public struct StdioTransport: Sendable {
             case .line(let bytes):
                 let line = String(decoding: bytes, as: UTF8.self)
                 if line.allSatisfy(\.isWhitespace) { continue }
-                if let reply = await server.handle(line: line), !write(reply) { break loop }
+                guard let message = try? JSON.parse(line) else {
+                    // Not JSON: nothing to wait its turn, and nothing the
+                    // engine is asked. The server says what it is.
+                    if let reply = await server.handle(line: line), !write(reply) { break loop }
+                    break
+                }
+                let method = message["method"]?.stringValue
+                if waiting == 0, !Self.calls.contains(method ?? "") {
+                    // Nothing is running: answered here, as it always was.
+                    if let reply = await server.handle(message: message), !write(reply) { break loop }
+                } else if waiting > 0, method == "ping" {
+                    // Out of turn (P6): a host asking whether anybody is
+                    // there is told so while a call runs.
+                    if let reply = await server.handle(message: message), !write(reply) { break loop }
+                } else {
+                    if method == "notifications/cancelled", let cancelled = message["params"]?["requestId"] {
+                        let key = cancelled.stringified()
+                        calls.withLock { state in
+                            state.cancelled.insert(key)
+                            if state.running?.key == key { state.running?.task.cancel() }
+                        }
+                    }
+                    waiting += 1
+                    queue.yield(message)
+                }
+            case .answered(let reply):
+                waiting -= 1
+                if let reply, !write(reply) { break loop }
             case .tick:
                 tickQueued.withLock { $0 = false }
+            case .inputClosed:
+                // Lines already read are still answered; then the worker
+                // says it is done, and so are we.
+                queue.finish()
+            case .drained:
+                break loop
             }
+            // The engine is asked one thing at a time, so what changed is
+            // not asked for while a call is with it.
+            guard waiting == 0 else { continue }
+            // A cancellation that named nothing still waiting names nothing.
+            calls.withLock { $0.cancelled.removeAll() }
+
             // Whatever changed during that round trip — or, on a tick,
             // since the last one.
             for notification in await server.flushNotifications() {
@@ -131,7 +236,9 @@ public struct StdioTransport: Sendable {
                 }
             }
             if !pending.isEmpty { continuation.yield(.line(pending)) }
-            continuation.finish()
+            // Not the end of the events: replies to what was read are
+            // still to come from the worker.
+            continuation.yield(.inputClosed)
         }
         thread.name = "callboard.stdin"
         thread.start()

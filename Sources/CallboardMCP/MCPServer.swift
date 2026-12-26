@@ -63,12 +63,20 @@ public actor MCPServer {
     ///
     /// An actor is re-entrant across an `await`, and the engine is awaited
     /// below; what keeps requests one at a time is the transport, which
-    /// does not read the next line until this returns. A host's stdio
-    /// transport is one pipe, and serialising keeps replies in order.
+    /// hands over the next only when this has returned. The one thing it
+    /// lets in while a call is running is `ping`, which touches neither
+    /// the engine nor anything kept here.
     public func handle(line: String) async -> JSON? {
         guard let message = try? JSON.parse(line) else {
             return ["jsonrpc": "2.0", "id": nil, "error": ["code": -32700, "message": "parse error"]]
         }
+        return await handle(message: message)
+    }
+
+    /// Handles one line that has already been read as JSON. The transport
+    /// reads a line once, to see whether it may be answered out of turn,
+    /// and hands over what it read.
+    public func handle(message: JSON) async -> JSON? {
         // JSON, but not a request: a batch (an array, which no revision
         // this server speaks allows), a bare value, or an object with no
         // method. It is answered, so that a host is not left waiting.
