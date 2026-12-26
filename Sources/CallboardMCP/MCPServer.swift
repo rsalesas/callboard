@@ -57,10 +57,21 @@ public actor MCPServer {
     /// does not read the next line until this returns. A host's stdio
     /// transport is one pipe, and serialising keeps replies in order.
     public func handle(line: String) async -> JSON? {
-        guard let message = try? JSON.parse(line), message.objectValue != nil else {
+        guard let message = try? JSON.parse(line) else {
             return ["jsonrpc": "2.0", "id": nil, "error": ["code": -32700, "message": "parse error"]]
         }
-        guard let method = message["method"]?.stringValue else { return nil }
+        // JSON, but not a request: a batch (an array, which no revision
+        // this server speaks allows), a bare value, or an object with no
+        // method. It is answered, so that a host is not left waiting.
+        guard message.objectValue != nil else {
+            return ["jsonrpc": "2.0", "id": nil, "error": ["code": -32600, "message": "invalid request"]]
+        }
+        guard let method = message["method"]?.stringValue else {
+            guard let id = message["id"], !id.isNull else { return nil }
+            // A reply to something this server never asked.
+            if message["result"] != nil || message["error"] != nil { return nil }
+            return reply(id: id, code: -32600, message: "invalid request")
+        }
         let params = message["params"]?.objectValue == nil ? JSON.object(JSONObject()) : message["params"]!
         diagnostic("← \(method)")
 
@@ -113,7 +124,6 @@ public actor MCPServer {
                 "tools": ["listChanged": false],
                 "resources": ["subscribe": true, "listChanged": false],
                 "prompts": ["listChanged": false],
-                "logging": [:],
             ],
             "serverInfo": server,
             "instructions": .string(catalogue?.instructions ?? ""),
@@ -156,6 +166,12 @@ public actor MCPServer {
         // engine's, which is what keeps "forwards unchanged" true for the
         // part that matters.
         let arguments = params["arguments"]?.objectValue == nil ? JSON.object(JSONObject()) : params["arguments"]!
+        // A tool the engine never listed is a mistake in the request, not a
+        // refusal by a tool (MCP: -32602). With no catalogue to consult the
+        // engine is asked, and says what it says.
+        if let catalogue = try? await loadCatalogue(), !catalogue.hasTool(name) {
+            return reply(id: id, code: -32602, message: "unknown tool '\(name)'")
+        }
         do {
             let envelope = try await engine.call(name: name, arguments: arguments)
             // §10.4: a refusal is a result the model can read and act on,

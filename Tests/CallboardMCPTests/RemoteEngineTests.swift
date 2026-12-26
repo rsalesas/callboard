@@ -278,7 +278,8 @@ struct RemoteEngineTests {
         let reply = try #require(await mcp.handle(line: request(3, "tools/call", ["name": "place"])))
         #expect(reply["result"]?["isError"] == false)
         let refused = try #require(await mcp.handle(line: request(4, "tools/call", ["name": "nope"])))
-        #expect(refused["result"]?["isError"] == true)
+        // A tool the catalogue does not list never reaches the engine.
+        #expect(refused["error"]?["code"]?.numberValue == -32602)
 
         let notifications = await mcp.flushNotifications()
         #expect(notifications.map { $0["params"]?["uri"]?.stringValue } == ["example://project"])

@@ -30,7 +30,10 @@ actor FakeEngine: EngineClient {
         "instructions": "Example is a shot-score server.",
         "tools": [["name": "place", "description": "Place a stand-in.",
                    "inputSchema": ["type": "object", "properties": ["kind": ["type": "string"]]],
-                   "private": "not for a host"]],
+                   "private": "not for a host"],
+                  ["name": "look", "description": "Look at the frame.", "inputSchema": ["type": "object"]],
+                  ["name": "export", "description": "Export the project.", "inputSchema": ["type": "object"]],
+                  ["name": "note", "description": "Keep a note.", "inputSchema": ["type": "object"]]],
         "resources": [["uri": "example://project", "name": "project",
                        "mimeType": "application/json", "description": "The project."],
                       ["uri": "example://script", "name": "script",
@@ -47,9 +50,15 @@ actor FakeEngine: EngineClient {
     func becomeReady() { ready = true }
     var pendingUpdates: Int { updates.count }
 
+    /// Replaces the tools this engine lists; the rest of the catalogue stays.
+    func offer(tools: [JSON]) { offered = tools }
+    private var offered: [JSON]?
+
     func catalogue() throws -> JSON {
         guard ready else { throw Self.absent }
-        return Self.catalogue
+        guard let offered, var catalogue = Self.catalogue.objectValue else { return Self.catalogue }
+        catalogue["tools"] = .array(offered)
+        return .object(catalogue)
     }
 
     func call(name: String, arguments: JSON) throws -> JSON {

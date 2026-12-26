@@ -232,3 +232,50 @@ struct PromptTests {
         #expect(reply["error"]?["message"]?.stringValue == "no prompt \"nope\" — available: start_a_scene")
     }
 }
+
+@Suite("what a host is told, and what is not a request")
+struct ContractTests {
+    @Test("a tool's title, output schema and annotations reach the host; a private field does not")
+    func annotationsPassThrough() async throws {
+        let engine = FakeEngine()
+        await engine.offer(tools: [[
+            "name": "look", "title": "Look", "description": "Reads the frame.",
+            "inputSchema": ["type": "object"],
+            "outputSchema": ["type": "object"],
+            "annotations": ["readOnlyHint": true, "destructiveHint": false,
+                            "idempotentHint": true, "openWorldHint": false],
+            "private": "not for a host",
+        ]])
+        let server = await initialisedServer(engine)
+        let reply = try #require(await server.handle(line: request(1, "tools/list", [:])))
+        let tool = try #require(reply["result"]?["tools"]?[0])
+        #expect(tool.objectValue?.keys == ["name", "title", "description", "inputSchema", "outputSchema", "annotations"])
+        #expect(tool["annotations"]?["readOnlyHint"] == true)
+        #expect(tool["annotations"]?["destructiveHint"] == false)
+    }
+
+    @Test("a tool the engine never listed is a protocol error, and the engine is not asked")
+    func unknownTool() async throws {
+        let engine = FakeEngine()
+        let server = await initialisedServer(engine)
+        let reply = try #require(await server.handle(line:
+            request(1, "tools/call", ["name": "no_such_tool", "arguments": [:]])))
+        #expect(reply["error"]?["code"]?.numberValue == -32602)
+        #expect(reply["result"] == nil)
+        #expect(await engine.calls.isEmpty)
+    }
+
+    @Test("a batch and an object with no method are answered as invalid requests")
+    func notARequest() async throws {
+        let server = await initialisedServer(FakeEngine())
+        let batch = try #require(await server.handle(line: #"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#))
+        #expect(batch["error"]?["code"]?.numberValue == -32600)
+        #expect(batch["id"]?.isNull == true)
+        let bare = try #require(await server.handle(line: #"{"jsonrpc":"2.0","id":7}"#))
+        #expect(bare["error"]?["code"]?.numberValue == -32600)
+        #expect(bare["id"]?.numberValue == 7)
+        // A reply, and a notification with no method, take no answer.
+        #expect(await server.handle(line: #"{"jsonrpc":"2.0","id":7,"result":{}}"#) == nil)
+        #expect(await server.handle(line: #"{"jsonrpc":"2.0"}"#) == nil)
+    }
+}
