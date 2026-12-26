@@ -172,6 +172,11 @@ import CallboardMCP
         defer { server.stop() }
 
         let stalled = try RawClient(scratch.socket)
+        // `connect` returns once the kernel has queued the connection, which
+        // is before the server has accepted it and given it a name. A line
+        // sent to a name nobody has yet is dropped, by design, so the lines
+        // below are sent only once the server says who they are for.
+        #expect(await recorder.wait { $0.contains(.opened("c1")) })
         let chunk = String(repeating: "x", count: 1 << 18)
         for _ in 0..<16 { server.send(to: "c1", line: chunk) }
         #expect(await recorder.wait { $0.contains(.closed("c1")) })
