@@ -1,4 +1,4 @@
-//! Hand-over (SPEC §5.5): one server holds, a value is taken, and another
+//! Hand-over (SPEC §8.5): one server holds, a value is taken, and another
 //! server made from it goes on where the first stopped. How the value gets
 //! from one build to the next is a product's, so here it is simply passed.
 

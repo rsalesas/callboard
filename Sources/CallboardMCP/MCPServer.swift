@@ -45,7 +45,7 @@ public actor MCPServer {
     private let name: String
     private let version: String
 
-    // Hand-over (SPEC §5.5). What a session agreed and what the host was
+    // Hand-over (SPEC §8.5). What a session agreed and what the host was
     // last told are kept so that they can be carried to another server.
     /// Whether this server's product hands over, and so says that a
     /// changed tool list is announced.

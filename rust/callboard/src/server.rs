@@ -215,7 +215,7 @@ struct Passing {
     feed: Option<Feed>,
 }
 
-/// How a product hands a connection to a newer build of itself (SPEC §5.5).
+/// How a product hands a connection to a newer build of itself (SPEC §8.5).
 /// Taken from [`Server::hand_over`] before the server is served.
 ///
 /// The product's updater owns the hand-over. This is what it asks the server
@@ -704,7 +704,7 @@ impl Server {
             ));
         };
         let id = object.get("id");
-        // Holding (SPEC §5.5): kept for whoever serves this host next, and
+        // Holding (SPEC §8.5): kept for whoever serves this host next, and
         // not answered here.
         match self.hand_over.keep(&request) {
             Kept::No => {}
