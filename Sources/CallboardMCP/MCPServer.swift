@@ -587,10 +587,14 @@ public actor MCPServer {
     /// carries on.
     public func release() async {
         guard holding != nil else { return }
+        // Still holding while what was held is answered, so that a line
+        // arriving meanwhile takes its place behind it and not before.
+        while !heldMessages.isEmpty {
+            backlog += heldMessages
+            heldMessages = []
+            await resume()
+        }
         holding = nil
-        backlog += heldMessages
-        heldMessages = []
-        await resume()
         wake?()
     }
 
@@ -609,7 +613,10 @@ public actor MCPServer {
         let waiting = backlog
         backlog = []
         for message in waiting {
-            if let reply = await handle(message: message) { owed.append(reply) }
+            inFlight += 1
+            let reply = await respond(to: message)
+            inFlight -= 1
+            if let reply { owed.append(reply) }
         }
         return !owed.isEmpty
     }
