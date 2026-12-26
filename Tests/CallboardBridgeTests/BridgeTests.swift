@@ -94,10 +94,13 @@ final class Harness: @unchecked Sendable {
 
     private(set) var relay: Relay!
 
-    init(role: String? = nil, fingerprint: String = "aaaa", resuming: Relay.HandOver? = nil) {
+    init(role: String? = nil, fingerprint: String = "aaaa", resuming: Relay.HandOver? = nil,
+         maxLineBytes: Int? = nil) {
         let app = app
         app.fingerprint = fingerprint
-        let relay = Relay(settings: .init(version: "2.1.0", appName: "Example", role: role, patience: 1),
+        var settings = Relay.Settings(version: "2.1.0", appName: "Example", role: role, patience: 1)
+        if let maxLineBytes { settings.maxLineBytes = maxLineBytes }
+        let relay = Relay(settings: settings,
                           input: toRelay.fileHandleForReading, output: fromRelay.fileHandleForWriting,
                           resuming: resuming, connect: { app.connect() })
         self.relay = relay
@@ -330,6 +333,43 @@ struct RelayTests {
         fresh.request(2, "ping")
         #expect(try #require(fresh.next())["id"] == 2)
         _ = fresh.close()
+    }
+}
+
+@Suite("the relay and a line too long")
+struct RelayLineLimitTests {
+    @Test("a line at the limit goes to the app; one over it is refused by the bridge and never reaches the app; the next goes through")
+    func lineLimit() throws {
+        let limit = 4096
+        let harness = Harness(maxLineBytes: limit)
+        func ping(_ id: Int, bytes: Int) -> JSON {
+            func made(_ pad: Int) -> JSON {
+                ["jsonrpc": "2.0", "id": .number(Double(id)), "method": "ping",
+                 "params": ["pad": .string(String(repeating: "x", count: pad))]]
+            }
+            return made(bytes - made(0).stringified().utf8.count)
+        }
+        #expect(ping(1, bytes: limit).stringified().utf8.count == limit)
+        harness.send(ping(1, bytes: limit))
+        #expect(try #require(harness.next())["id"] == 1)
+        harness.send(ping(2, bytes: limit + 1))
+        let refused = try #require(harness.next())
+        #expect(refused["id"] == JSON.null)
+        #expect(refused["error"]?["code"]?.numberValue == -32700)
+        #expect(refused["error"]?["message"]?.stringValue == "Parse error: a line is limited to 4096 bytes")
+        harness.request(3, "ping")
+        #expect(try #require(harness.next())["id"] == 3)
+        // The App was sent the two it could be sent, and nothing of the other.
+        let forwarded = harness.app.forwarded
+        #expect(forwarded.count == 2)
+        #expect(forwarded.allSatisfy { $0.utf8.count <= limit })
+        #expect(harness.close())
+    }
+
+    @Test("the limit for a host's line is the same behind a bridge as before a server, and under the socket's")
+    func limits() {
+        #expect(Relay.Settings(version: "1", appName: "Example").maxLineBytes == 16 << 20)
+        #expect(Relay.Settings(version: "1", appName: "Example").maxLineBytes * 4 == SocketServer.defaultMaxLineBytes)
     }
 }
 

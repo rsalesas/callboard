@@ -123,7 +123,7 @@
     </p>
     <dl class="meta-row">
       <div><dt>Started</dt><dd>2026-12-23</dd></div>
-      <div><dt>Last entry</dt><dd>2026-12-26</dd></div>
+      <div><dt>Last entry</dt><dd>2026-12-27</dd></div>
       <div><dt>Authors</dt><dd>The maintainer · Claude</dd></div>
       <div><dt>Feeds</dt><dd><a href="SPEC.html">SPEC.html</a> decisions</dd></div>
     </dl>
@@ -382,6 +382,15 @@
 <section id="b10">
   <h2 class="sec"><span class="n">Section 10</span>Conversation log</h2>
   <p class="lede">Newest first. One entry per conversation that moved something; what was said, what changed, what is still open because of it.</p>
+
+  <div class="entry">
+    <div class="when">2026-12-27 · Claude, under a standing instruction · two limits and a hand-over called off</div>
+    <h4>Three readers of a Host, one limit</h4>
+    <p><strong>Said.</strong> The maintainer's instruction stood: do not stop until the defects are fixed and the libraries are built.</p>
+    <p><strong>Found.</strong> The kit reads a Host's line in three places: the crate, the Swift layer and the Bridge. Only the crate had a limit. The Bridge had none and looked through everything it held at each read, the fault 0.8 took out of the Swift layer; it also dropped a last line that had no newline after it. The Channel's limit is 64 MiB on both ends and its answer is to close, which suits a connection whose two ends are the product's own; it is four times a Host's limit, so nothing the Bridge lets through can be refused there for its length. A Swift Server whose hand-over was called off answered what it held itself, one after another, so a <code>ping</code> waited for a held call; the crate gives what it held back through the path a line takes and never had the fault.</p>
+    <p><strong>Changed.</strong> Spec 0.9. The Swift layer and the Bridge hold a Host's line to 16 MiB unless told otherwise, keep nothing of one that passes it, answer with a parse error and go on. The Swift transport takes what a hand-over called off had held as it takes lines. The reader of a Host's lines is one piece of code for the Swift layer and the Bridge.</p>
+    <p><strong>Open because of it.</strong> The Bridge's limit was not asked for and is the maintainer's to keep or take out. A Swift Server used without the kit's transport still answers what it held itself when let go; a product that writes its own transport has to ask for it as the kit's does. Calls run together in the Swift layer, and an Envelope held to an output schema, are as they were.</p>
+  </div>
 
   <div class="entry">
     <div class="when">2026-12-26 · Claude, under a standing instruction · what 0.7 left in the Swift layer</div>

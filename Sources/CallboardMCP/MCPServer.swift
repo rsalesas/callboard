@@ -68,6 +68,12 @@ public actor MCPServer {
     private var inFlight = 0
     /// Set while holding: how many messages may be held.
     private var holding: Int?
+    /// The hand-over was called off, and the transport has yet to take
+    /// what was held (`takeReleased`).
+    private var releasing = false
+    /// Whether whoever owns the pipe answers what a hand-over called off
+    /// had held. See `whenOwed`.
+    private var takesHeld = false
     private var heldMessages: [JSON] = []
     /// Held messages this server is to answer itself.
     private var backlog: [JSON] = []
@@ -647,6 +653,9 @@ public actor MCPServer {
     /// messages. What is already being answered is answered.
     public func hold(limit: Int = 64) {
         if holding == nil { holding = max(0, limit) }
+        // Called off and not yet let go of: the hand-over is on again,
+        // and what was held is still held.
+        releasing = false
     }
 
     /// The state of this connection, for the server that takes it over.
@@ -654,7 +663,7 @@ public actor MCPServer {
     /// changes nothing: the server goes on holding, and a later value
     /// holds whatever arrived in between.
     public func handOver() async -> HandOver? {
-        guard holding != nil, await isQuiet else { return nil }
+        guard holding != nil, !releasing, await isQuiet, !releasing else { return nil }
         return HandOver(
             revision: initialised ? agreed : nil, client: client, capabilities: clientCapabilities,
             announcesTools: announcesTools, subscriptions: subscribed.sorted(),
@@ -664,8 +673,21 @@ public actor MCPServer {
 
     /// The hand-over is off: this server answers what it held, and
     /// carries on.
+    ///
+    /// Behind a transport that takes what was held itself (`whenOwed`
+    /// with `takesHeld`), this only says so and returns: the transport
+    /// asks for it with `takeReleased` when it is next free, and answers
+    /// it as it answers lines, a call beside its loop, so that a ping or
+    /// a cancellation that arrives while a held call runs is served.
+    /// Without one, what was held is answered here and left with what is
+    /// owed.
     public func release() async {
         guard holding != nil else { return }
+        if takesHeld {
+            releasing = true
+            wake?()
+            return
+        }
         // Still holding while what was held is answered, so that a line
         // arriving meanwhile takes its place behind it and not before.
         while !heldMessages.isEmpty {
@@ -675,6 +697,22 @@ public actor MCPServer {
         }
         holding = nil
         wake?()
+    }
+
+    /// What a hand-over that was called off had held, for the transport
+    /// to answer; from this moment the server holds nothing more. Empty
+    /// unless `release` was called since the server began holding.
+    ///
+    /// Until this is called the server goes on holding, so a line that
+    /// reaches it meanwhile is given here behind those before it. The
+    /// transport calls it only when nothing it handed on is still on its
+    /// way to the server, for the same reason.
+    public func takeReleased() -> [JSON] {
+        guard releasing else { return [] }
+        releasing = false
+        holding = nil
+        defer { heldMessages = [] }
+        return heldMessages
     }
 
     /// What a server says before it is asked anything more: that the tool
@@ -717,7 +755,13 @@ public actor MCPServer {
 
     /// The transport's way of hearing that something is owed although the
     /// host has said nothing.
-    public func whenOwed(_ wake: @escaping @Sendable () -> Void) { self.wake = wake }
+    /// `takesHeld` is a transport's promise to ask for what a hand-over
+    /// called off had held (`takeReleased`) whenever it is woken, and to
+    /// answer it itself.
+    public func whenOwed(takesHeld: Bool = false, _ wake: @escaping @Sendable () -> Void) {
+        self.wake = wake
+        self.takesHeld = takesHeld
+    }
 
     /// Tells the host that the tool list is not the one it was given, on
     /// the paths its revision allows: a session that was told at its

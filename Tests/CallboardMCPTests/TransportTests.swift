@@ -14,10 +14,11 @@ private struct Session {
     let input = Pipe()
     let output = Pipe()
 
-    func transport(idleInterval: Duration = .milliseconds(500)) -> StdioTransport {
+    func transport(idleInterval: Duration = .milliseconds(500),
+                   maxLineBytes: Int = StdioTransport.defaultMaxLineBytes) -> StdioTransport {
         StdioTransport(input: input.fileHandleForReading.fileDescriptor,
                        output: output.fileHandleForWriting.fileDescriptor,
-                       idleInterval: idleInterval)
+                       idleInterval: idleInterval, maxLineBytes: maxLineBytes)
     }
 
     func send(_ text: String) { input.fileHandleForWriting.write(Data(text.utf8)) }
@@ -86,14 +87,14 @@ struct PipeLinesTests {
     @Test("a line is what lies between two newlines, however the reads fall")
     func splitting() {
         var lines = PipeLines()
-        #expect(lines.append(Array("one\ntw".utf8)[...]) == [Array("one".utf8)])
+        #expect(lines.append(Array("one\ntw".utf8)[...]) == [.text(Array("one".utf8))])
         #expect(lines.append(Array("o".utf8)[...]).isEmpty)
-        #expect(lines.append(Array("\n\nthree\r\nfo".utf8)[...]) == [Array("two".utf8), [], Array("three\r".utf8)])
-        #expect(lines.finish() == Array("fo".utf8))
+        #expect(lines.append(Array("\n\nthree\r\nfo".utf8)[...]) == [.text(Array("two".utf8)), .text([]), .text(Array("three\r".utf8))])
+        #expect(lines.finish() == .text(Array("fo".utf8)))
         #expect(lines.finish() == nil)
         // A slice that does not start at zero is read where it starts.
         let padded = Array("__a\nb\n".utf8)
-        #expect(lines.append(padded[2...]) == [[0x61], [0x62]])
+        #expect(lines.append(padded[2...]) == [.text([0x61]), .text([0x62])])
     }
 
     @Test("a long line is searched for its newline once, not once per read")
@@ -104,10 +105,38 @@ struct PipeLinesTests {
         let chunk = [UInt8](repeating: 0x78, count: 65536)
         for _ in 0..<64 { #expect(lines.append(chunk[...]).isEmpty) }
         let found = lines.append([0x0A, 0x79][...])
-        #expect(found.count == 1)
-        #expect(found.first?.count == 4 << 20)
+        #expect(found == [.text([UInt8](repeating: 0x78, count: 4 << 20))])
         #expect(lines.examined == (4 << 20) + 2)
-        #expect(lines.finish() == [0x79])
+        #expect(lines.finish() == .text([0x79]))
+    }
+
+    @Test("a line of exactly the limit is a line; one byte more and it is too long, and the line after it is read")
+    func atTheLimit() {
+        var lines = PipeLines(limit: 8)
+        #expect(lines.append(Array("12345678\n123456789\nnext\n".utf8)[...])
+                == [.text(Array("12345678".utf8)), .tooLong, .text(Array("next".utf8))])
+        // The newline is not counted, and neither is how the reads fall.
+        #expect(lines.append(Array("1234".utf8)[...]).isEmpty)
+        #expect(lines.append(Array("5678".utf8)[...]).isEmpty)
+        #expect(lines.append(Array("9".utf8)[...]).isEmpty)
+        #expect(lines.append(Array("\nok\n".utf8)[...]) == [.tooLong, .text(Array("ok".utf8))])
+        // Too long with no newline after it is still too long, once.
+        #expect(lines.append(Array("123456789".utf8)[...]).isEmpty)
+        #expect(lines.finish() == .tooLong)
+        #expect(lines.finish() == nil)
+    }
+
+    @Test("what is held of a line too long does not grow with its length")
+    func heldToTheLimit() {
+        // 16 MiB of one line against a limit of 1 MiB, in the transport's
+        // reads: never more than the limit is held, each byte is still
+        // looked at once, and the line after is whole.
+        var lines = PipeLines(limit: 1 << 20)
+        let chunk = [UInt8](repeating: 0x78, count: 65536)
+        for _ in 0..<256 { #expect(lines.append(chunk[...]).isEmpty) }
+        #expect(lines.append(Array("\nnext\n".utf8)[...]) == [.tooLong, .text(Array("next".utf8))])
+        #expect(lines.mostHeld <= 1 << 20)
+        #expect(lines.examined == (16 << 20) + 6)
     }
 }
 
@@ -241,6 +270,75 @@ struct OutOfTurnTests {
         #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2])
     }
 
+    @Test("a ping sent while a call let go by a hand-over called off runs is answered before the call is")
+    func pingDuringRelease() async throws {
+        let engine = SlowEngine()
+        let server = MCPServer(engine: engine)
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(wait(7, ms: 400) + request(8, "tools/list") + "\n")
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        // Letting go does not wait for what was held to be answered.
+        let began = ContinuousClock.now
+        await server.release()
+        #expect(ContinuousClock.now - began < .milliseconds(200))
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(request(9, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        // The ping overtook the held call; the held listing kept its place.
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [9, 7, 8])
+        #expect(await server.handOver() == nil)
+    }
+
+    @Test("a call let go by a hand-over called off and then cancelled is stopped and not answered; one cancelled while held never starts")
+    func cancelledDuringRelease() async throws {
+        let cancel = { (id: Int) in
+            (["jsonrpc": "2.0", "method": "notifications/cancelled",
+              "params": ["requestId": .number(Double(id))]] as JSON).stringified() + "\n"
+        }
+        let engine = SlowEngine()
+        let server = MCPServer(engine: engine)
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let began = ContinuousClock.now
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(wait(7, ms: 30_000) + wait(8, ms: 30_000))
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        // Once both are held, so that the cancellation is held with them
+        // and is not heard while the second is still on its way.
+        session.send(cancel(8))
+        while await server.handOver()?.held.count != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        await server.release()
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(cancel(7) + request(9, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        #expect(ContinuousClock.now - began < .seconds(5))
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [9])
+        #expect(await engine.started == 1)
+        #expect(await engine.stopped == 1)
+    }
+
+    @Test("a line that arrives after a hand-over is called off is answered behind what was held, not before")
+    func orderAfterRelease() async throws {
+        let server = MCPServer(engine: SlowEngine())
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(wait(1, ms: 100) + request(2, "tools/list") + "\n")
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await server.release()
+        session.send(request(3, "tools/list") + "\n" + wait(4, ms: 1))
+        session.hangUp()
+        await serving.value
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2, 3, 4])
+    }
+
     @Test("a 4 MiB line that is not a message is answered, and the next request with it, in well under a second each")
     func hugeLine() async throws {
         let session = Session()
@@ -261,6 +359,41 @@ struct OutOfTurnTests {
         #expect(replies.last?["id"] == 2)
         // The quadratic reader took eight seconds here in a debug build.
         #expect(took < .seconds(2), "took \(took)")
+    }
+
+    @Test("a request just under the limit is served; one over it is refused with a parse error and no id, and the next is answered")
+    func lineLimit() async throws {
+        let session = Session()
+        let limit = 1 << 20
+        // A ping padded to the limit exactly, and the same one byte longer.
+        func ping(_ id: Int, bytes: Int) -> String {
+            let bare = request(id, "ping", ["pad": ""])
+            return request(id, "ping", ["pad": .string(String(repeating: "x", count: bytes - bare.utf8.count))])
+        }
+        #expect(ping(1, bytes: limit).utf8.count == limit)
+        let transport = session.transport(maxLineBytes: limit)
+        let serving = Task { await transport.run(MCPServer(engine: FakeEngine())) }
+        let writing = Task.detached {
+            session.send(ping(1, bytes: limit) + "\n" + ping(2, bytes: limit + 1) + "\n" + request(3, "ping") + "\n")
+            session.hangUp()
+        }
+        await writing.value
+        await serving.value
+        let replies = try session.transcript()
+        #expect(replies.count == 3)
+        #expect(replies[0]["id"] == 1)
+        #expect(replies[0]["result"] != nil)
+        #expect(replies[1]["id"] == JSON.null)
+        #expect(replies[1]["error"]?["code"]?.numberValue == -32700)
+        #expect(replies[1]["error"]?["message"]?.stringValue == "Parse error: a line is limited to \(limit) bytes")
+        #expect(replies[2]["id"] == 3)
+        #expect(replies[2]["result"] != nil)
+    }
+
+    @Test("the limit a host is held to is the crate's, 16 MiB, and a quarter of the socket's")
+    func limits() {
+        #expect(StdioTransport.defaultMaxLineBytes == 16 << 20)
+        #expect(StdioTransport.defaultMaxLineBytes * 4 == SocketServer.defaultMaxLineBytes)
     }
 
     @Test("a line that is not JSON is answered while a call runs, and the call is still answered")

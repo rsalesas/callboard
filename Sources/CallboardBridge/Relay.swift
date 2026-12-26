@@ -6,6 +6,7 @@
 
 import Foundation
 import CallboardJSON
+import CallboardTransport
 
 public final class Relay: @unchecked Sendable {
     public struct Settings: Sendable {
@@ -19,6 +20,12 @@ public final class Relay: @unchecked Sendable {
         public var goneCode: String
         /// How long replies in flight are waited for once the Host closes its end.
         public var patience: TimeInterval
+        /// The longest line the Host may send, its newline not counted:
+        /// 16 MiB, as for a server that reads its Host itself. A longer
+        /// one is answered here with a parse error, kept nowhere and not
+        /// passed on. A quarter of what the socket to the App allows, so
+        /// a line let through always fits there.
+        public var maxLineBytes = 16 << 20
 
         public init(version: String, appName: String, role: String? = nil,
                     goneCode: String = "E_APP_GONE", patience: TimeInterval = 5) {
@@ -142,17 +149,25 @@ public final class Relay: @unchecked Sendable {
         signal(SIGPIPE, SIG_IGN)
         // What another Bridge held for this one goes first.
         forwardHeld()
-        var buffer = Data()
+        var lines = PipeLines(limit: settings.maxLineBytes)
+        func take(_ line: PipeLines.Line) {
+            switch line {
+            case .text(let bytes):
+                let line = String(decoding: bytes, as: UTF8.self)
+                if !line.allSatisfy(\.isWhitespace) { forward(line) }
+            case .tooLong:
+                // Not kept, so not the App's to refuse: the Bridge says so,
+                // as a server reading the Host itself does.
+                write(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: a line is limited to \#(settings.maxLineBytes) bytes"}}"#)
+            }
+        }
         while true {
             let chunk = input.availableData
             if chunk.isEmpty { break }
-            buffer.append(chunk)
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
-                buffer.removeSubrange(buffer.startIndex...newline)
-                if !line.allSatisfy(\.isWhitespace) { forward(line) }
-            }
+            for line in lines.append([UInt8](chunk)[...]) { take(line) }
         }
+        // A last line with no newline after it is still a line.
+        if let last = lines.finish() { take(last) }
         let deadline = Date().addingTimeInterval(settings.patience)
         while Date() < deadline, lock.withLock({ !inFlight.isEmpty && channel != nil }) {
             Thread.sleep(forTimeInterval: 0.01)
