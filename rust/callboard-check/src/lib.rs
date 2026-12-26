@@ -1,8 +1,14 @@
 //! Starts a local MCP server over stdio and checks what it answers.
 //!
 //! A check is a `Fail` when the protocol says otherwise, and a `Warn` when
-//! only the kit's conventions do. Nothing here calls a tool that exists: the
-//! checker never changes what the server looks after.
+//! only the kit's conventions do. Nothing here calls a tool that exists on
+//! its own account: the checker never changes what the server looks after.
+//! The calls that need a real tool are the product's to supply, as
+//! [`Probes`].
+
+mod probes;
+
+pub use probes::Probes;
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -28,7 +34,7 @@ pub enum Verdict {
 
 #[derive(Debug, Clone)]
 pub struct Finding {
-    pub check: &'static str,
+    pub check: String,
     pub verdict: Verdict,
     pub detail: String,
 }
@@ -40,6 +46,8 @@ pub struct Options {
     pub wait: Duration,
     /// How long the server has to exit once its input closes.
     pub patience: Duration,
+    /// The product's own calls and what they must answer, if it has any.
+    pub probes: Option<Probes>,
 }
 
 #[derive(Default)]
@@ -48,15 +56,15 @@ pub struct Report {
 }
 
 impl Report {
-    fn add(&mut self, check: &'static str, verdict: Verdict, detail: impl Into<String>) {
+    fn add(&mut self, check: impl Into<String>, verdict: Verdict, detail: impl Into<String>) {
         self.findings.push(Finding {
-            check,
+            check: check.into(),
             verdict,
             detail: detail.into(),
         });
     }
 
-    fn expect(&mut self, check: &'static str, ok: bool, detail: impl Into<String>) {
+    fn expect(&mut self, check: impl Into<String>, ok: bool, detail: impl Into<String>) {
         let detail = detail.into();
         self.add(
             check,
@@ -65,7 +73,7 @@ impl Report {
         );
     }
 
-    fn prefer(&mut self, check: &'static str, ok: bool, detail: impl Into<String>) {
+    fn prefer(&mut self, check: impl Into<String>, ok: bool, detail: impl Into<String>) {
         let detail = detail.into();
         self.add(
             check,
@@ -255,6 +263,9 @@ pub fn check(options: &Options) -> Result<Report, String> {
     revisions(options, &mut report)?;
     large_line(options, &mut report)?;
     stateless(options, &mut report)?;
+    if let Some(probes) = &options.probes {
+        probes::run(options, probes, &mut report)?;
+    }
     Ok(report)
 }
 

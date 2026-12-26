@@ -1,24 +1,74 @@
-//! Servers for the checker's own tests: one built on the kit, one that gets
-//! the protocol wrong in the ways the checker exists to catch, and one that
-//! speaks the stateless revision but gets its listening request wrong.
+//! Servers for the checker's own tests: one built on the kit, the same one
+//! with a tool that breaks its read-only promise, one that gets the protocol
+//! wrong in the ways the checker exists to catch, and one that speaks the
+//! stateless revision but gets its listening request wrong.
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use callboard::{Kind, Product, Schema, Server, Tool, json};
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        Some("good") => good(),
+        Some("good") => good(false),
+        Some("lies") => good(true),
         Some("bad") => bad(),
         Some("mislistens") => mislistens(),
         _ => std::process::exit(2),
     }
 }
 
-fn good() {
+/// Built on the kit. `lying` makes the tool that says it only reads count
+/// each time it is read: a promise only a product's probe can catch.
+fn good(lying: bool) {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
     let mut server = Server::new(Product::new("Example", "example", "EXAMPLE"))
         .version("1.0.0")
-        .instructions("An example server.");
+        .instructions("An example server.")
+        .root("project", &std::env::temp_dir());
+    server.tool(
+        Tool::new(
+            "example_count",
+            "Count",
+            "Says how many times anything was counted.",
+            Kind::Read,
+        ),
+        move |_, _| {
+            let count = if lying {
+                COUNT.fetch_add(1, Ordering::SeqCst)
+            } else {
+                COUNT.load(Ordering::SeqCst)
+            };
+            Ok(json!({ "count": count }))
+        },
+    );
+    server.tool(
+        Tool::new(
+            "example_where",
+            "Where",
+            "Resolves a path inside the project.",
+            Kind::Read,
+        )
+        .input(Schema::object().required("file", Schema::path("project"))),
+        |args, _| Ok(json!({ "resolved": args.require_path("file")?.to_string_lossy() })),
+    );
+    server.tool(
+        Tool::new(
+            "example_slow",
+            "Wait",
+            "Waits, in small steps, then answers.",
+            Kind::Read,
+        )
+        .input(Schema::object().required("ms", Schema::integer_in(0, 60_000))),
+        |args, call| {
+            let mut left = args.require_i64("ms")?;
+            while left > 0 && !call.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                left -= 5;
+            }
+            Ok(json!({ "stopped_early": call.is_cancelled() }))
+        },
+    );
     server.tool(
         Tool::new(
             "example_echo",
