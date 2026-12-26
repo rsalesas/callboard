@@ -58,17 +58,30 @@ public struct StdioTransport: Sendable {
     private let input: Int32
     private let output: Int32
     private let idleInterval: Duration
+    private let maxLineBytes: Int
+
+    /// The longest line a host may send, its newline not counted: 16 MiB,
+    /// the crate's limit. A longer one is answered with a parse error and
+    /// kept nowhere (see `PipeLines`); the session goes on. The socket
+    /// between a relay and its application allows a line four times this
+    /// (`SocketServer.defaultMaxLineBytes`), so whatever is accepted here
+    /// fits there with the relay's wrapping around it.
+    public static let defaultMaxLineBytes = 16 << 20
 
     /// The descriptors are parameters so a test can hand it two pipes.
     public init(input: Int32 = STDIN_FILENO, output: Int32 = STDOUT_FILENO,
-                idleInterval: Duration = .milliseconds(500)) {
+                idleInterval: Duration = .milliseconds(500),
+                maxLineBytes: Int = StdioTransport.defaultMaxLineBytes) {
         self.input = input
         self.output = output
         self.idleInterval = idleInterval
+        self.maxLineBytes = maxLineBytes
     }
 
     private enum Event: Sendable {
         case line([UInt8])
+        /// A line past the limit, which was not kept.
+        case tooLong
         /// A message another server held for this one (SPEC §8.5): taken
         /// as a line would be, ahead of every line.
         case held(JSON)
@@ -194,6 +207,13 @@ public struct StdioTransport: Sendable {
                     break
                 }
                 if !(await take(message)) { break loop }
+            case .tooLong:
+                // Nothing of it was kept, so there is no id to answer to:
+                // the crate's answer, in the crate's words.
+                let refusal: JSON = ["jsonrpc": "2.0", "id": nil, "error": [
+                    "code": -32700,
+                    "message": .string("Parse error: a line is limited to \(maxLineBytes) bytes")]]
+                if !write(refusal) { break loop }
             case .held(let message):
                 if !(await take(message)) { break loop }
             case .answered(let reply):
@@ -243,17 +263,23 @@ public struct StdioTransport: Sendable {
     // MARK: - Reading
 
     private func startReader(_ continuation: AsyncStream<Event>.Continuation) {
-        let fd = input
+        let (fd, limit) = (input, maxLineBytes)
         let thread = Thread {
-            var lines = PipeLines()
+            func event(_ line: PipeLines.Line) -> Event {
+                switch line {
+                case .text(let bytes): .line(bytes)
+                case .tooLong: .tooLong
+                }
+            }
+            var lines = PipeLines(limit: limit)
             var chunk = [UInt8](repeating: 0, count: 65536)
             while true {
                 let count = read(fd, &chunk, chunk.count)
                 if count < 0, errno == EINTR { continue }
                 if count <= 0 { break }
-                for line in lines.append(chunk[0..<count]) { continuation.yield(.line(line)) }
+                for line in lines.append(chunk[0..<count]) { continuation.yield(event(line)) }
             }
-            if let last = lines.finish() { continuation.yield(.line(last)) }
+            if let last = lines.finish() { continuation.yield(event(last)) }
             // Not the end of the events: replies to what was read are
             // still to come from the worker.
             continuation.yield(.inputClosed)
@@ -294,36 +320,67 @@ public struct StdioTransport: Sendable {
 /// looked at, since those before them are known to hold none. Looking
 /// through everything held on every read made a 4 MiB line cost as much as
 /// a hundred megabytes of them.
+///
+/// A line is held only up to `limit` bytes, its newline not counted. One
+/// that runs past it is given up at that moment: what was held of it is
+/// let go, and the rest is looked at for its newline and kept nowhere, so
+/// a host that never sends one costs a read's worth of memory and no more.
+/// When the newline comes the line is reported as too long, in its place
+/// among the others, and the line after it is read as any other.
 struct PipeLines {
+    enum Line: Equatable, Sendable {
+        case text([UInt8])
+        /// A line longer than the limit. Its bytes were not kept.
+        case tooLong
+    }
+
+    let limit: Int
     private var pending: [UInt8] = []
+    /// Inside a line already known to be too long.
+    private var skipping = false
     /// How many bytes have been looked at for a newline, in all. For the
     /// test that holds this to one look per byte.
     private(set) var examined = 0
+    /// The most bytes of unfinished line ever held at once. For the test
+    /// that holds this to the limit however long the line.
+    private(set) var mostHeld = 0
+
+    init(limit: Int = StdioTransport.defaultMaxLineBytes) { self.limit = max(0, limit) }
 
     /// Takes what a read produced and gives back the lines it completed,
     /// in order, without their newlines. Empty lines are given too; whoever
     /// reads them decides they are nothing.
-    mutating func append(_ chunk: ArraySlice<UInt8>) -> [[UInt8]] {
-        var lines: [[UInt8]] = []
+    mutating func append(_ chunk: ArraySlice<UInt8>) -> [Line] {
+        var lines: [Line] = []
         var rest = chunk
         examined += chunk.count
         while let newline = rest.firstIndex(of: 0x0A) {
-            if pending.isEmpty {
-                lines.append(Array(rest[..<newline]))
-            } else {
-                pending.append(contentsOf: rest[..<newline])
-                lines.append(pending)
-                pending = []
-            }
+            keep(rest[..<newline])
+            lines.append(skipping ? .tooLong : .text(pending))
+            pending = []
+            skipping = false
             rest = rest[(newline + 1)...]
         }
-        pending.append(contentsOf: rest)
+        keep(rest)
         return lines
     }
 
-    /// The input ended: a last line with no newline after it is still a line.
-    mutating func finish() -> [UInt8]? {
-        defer { pending = [] }
-        return pending.isEmpty ? nil : pending
+    /// The input ended: a last line with no newline after it is still a
+    /// line, and one too long is still too long.
+    mutating func finish() -> Line? {
+        defer { pending = []; skipping = false }
+        if skipping { return .tooLong }
+        return pending.isEmpty ? nil : .text(pending)
+    }
+
+    private mutating func keep(_ part: ArraySlice<UInt8>) {
+        guard !skipping else { return }
+        if pending.count + part.count > limit {
+            skipping = true
+            pending = []
+        } else {
+            pending.append(contentsOf: part)
+            mostHeld = max(mostHeld, pending.count)
+        }
     }
 }
