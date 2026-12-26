@@ -194,10 +194,13 @@ fn a_change_is_announced_on_the_subscriptions_that_asked_for_it() {
         message["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"].clone()
     };
 
+    // A change nobody is listening for is not kept for whoever listens next.
+    updates.resource_updated("example://notes");
     host.send(&listen(1, json!(["example://notes"])));
     let ack = host.next();
     assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
     assert_eq!(subscription(&ack), 1);
+    assert!(host.nothing_for(Duration::from_millis(100)));
     host.send(&listen(2, json!(["example://notes", "example://other"])));
     assert_eq!(subscription(&host.next()), 2);
 

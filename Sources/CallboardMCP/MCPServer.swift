@@ -39,6 +39,8 @@ public actor MCPServer {
     /// Changes a session subscribed to that could not be announced yet,
     /// because its handshake had not happened when they were drained.
     private var held: [String] = []
+    /// Notices decided on and not yet written: the pipe is the transport's.
+    private var owed: [JSON] = []
 
     private let name: String
     private let version: String
@@ -139,13 +141,15 @@ public actor MCPServer {
         case "initialize":   return await handleInitialize(id: id, params: params)
         case "server/discover": return await discover(id: id)
         case "ping" where !stateless: return reply(id: id, result: [:])
-        case "subscriptions/listen" where stateless: return listen(id: id, params: params)
+        case "subscriptions/listen" where stateless: return await listen(id: id, params: params)
         case "tools/list":   return await listing(id: id, key: "tools") { $0.tools }
         case "tools/call":   return await callTool(id: id, params: params)
         case "resources/list": return await listing(id: id, key: "resources") { $0.resources }
         case "resources/templates/list": return reply(id: id, result: ["resourceTemplates": []])
         case "resources/read": return await readResource(id: id, params: params)
         case "resources/subscribe" where !stateless:
+            // What changed before this was asked is not this subscriber's.
+            await settle()
             if let uri = params["uri"]?.stringValue { subscribed.insert(uri) }
             return reply(id: id, result: [:])
         case "resources/unsubscribe" where !stateless:
@@ -179,10 +183,12 @@ public actor MCPServer {
     /// offers is fixed when it starts, so no list ever changes and those
     /// kinds are left out; a resource is announced when the engine says it
     /// changed.
-    private func listen(id: JSON, params: JSON) -> JSON {
+    private func listen(id: JSON, params: JSON) async -> JSON {
         guard let filter = params["notifications"]?.objectValue else {
             return reply(id: id, code: -32602, message: "subscriptions/listen needs notifications")
         }
+        // What changed before this was asked is not this subscription's.
+        await settle()
         var agreed = JSONObject()
         var uris: [String] = []
         if let asked = filter["resourceSubscriptions"]?.arrayValue {
@@ -413,31 +419,47 @@ public actor MCPServer {
     /// has happened. A listening request is told of the ones it named,
     /// each notification carrying that request's id, and is never told of
     /// anything else.
+    ///
+    /// Who is told is settled when the engine is asked, not when the pipe
+    /// is next free: a change belongs to whoever was listening when it was
+    /// learned of, and nothing is owed to a listener who came later.
     public func flushNotifications() async -> [JSON] {
-        guard initialised || !listening.isEmpty else { return [] }
+        await settle()
+        let notifications = owed
+        owed = []
+        return notifications
+    }
+
+    /// Asks the engine what changed and decides who is owed a notice of it,
+    /// among those listening now. Called before anybody new starts
+    /// listening, so that what happened before they asked is not theirs,
+    /// and whenever the pipe is free to carry what is owed.
+    ///
+    /// A change nobody asked about is dropped, as the crate drops it. The
+    /// one thing kept is a session's: a URI it subscribed to before its
+    /// handshake is announced once the handshake has happened, since it
+    /// did ask and may not be told yet.
+    private func settle() async {
         let drained = await engine.drainUpdates()
         var seen = Set<String>()
-        let changed = (held + drained).filter { seen.insert($0).inserted }
-        held = []
+        let changed = drained.filter { seen.insert($0).inserted }
 
-        var notifications: [JSON] = []
         let sessioned = changed.filter(subscribed.contains)
         if initialised {
-            notifications += sessioned.map {
+            var told = Set<String>()
+            owed += (held + sessioned).filter { told.insert($0).inserted }.map {
                 ["jsonrpc": "2.0", "method": "notifications/resources/updated", "params": ["uri": .string($0)]]
             }
+            held = []
         } else {
-            // Drained on a listening request's account before the session
-            // shook hands: kept, so the session loses nothing by waiting.
-            held = sessioned
+            held += sessioned.filter { !held.contains($0) }
         }
         for stream in listening {
-            notifications += changed.filter(stream.uris.contains).map {
+            owed += changed.filter(stream.uris.contains).map {
                 ["jsonrpc": "2.0", "method": "notifications/resources/updated",
                  "params": ["_meta": [Self.subscriptionKey: stream.id], "uri": .string($0)]]
             }
         }
-        return notifications
     }
 
     // MARK: - Prompts

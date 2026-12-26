@@ -249,6 +249,28 @@ struct ListenTests {
         #expect(await server.flushNotifications().isEmpty)
     }
 
+    @Test("a change nobody was listening for is not kept for whoever listens next")
+    func nothingOwedToALaterListener() async throws {
+        let engine = FakeEngine()
+        let server = MCPServer(engine: engine)
+        // Changed with nobody there at all, then with a host that has not
+        // asked about it.
+        await engine.changed("example://project")
+        _ = await server.handle(line: listen(1, ["resourceSubscriptions": ["example://project"]]))
+        #expect(await server.flushNotifications().isEmpty)
+        #expect(await engine.pendingUpdates == 0)
+
+        // The same for a session: subscribing does not reach back.
+        let sessioned = await initialisedServer(engine)
+        await engine.changed("example://script")
+        _ = await sessioned.handle(line: request(1, "resources/subscribe", ["uri": "example://script"]))
+        #expect(await sessioned.flushNotifications().isEmpty)
+
+        // What changes from here on is announced as before.
+        await engine.changed("example://project")
+        #expect(await server.flushNotifications().count == 1)
+    }
+
     @Test("a session's subscriptions and a listening request are told apart, and neither loses a change")
     func besideASession() async throws {
         let engine = FakeEngine()
