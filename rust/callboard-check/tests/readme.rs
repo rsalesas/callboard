@@ -56,6 +56,37 @@ fn the_guide_lists_the_checks_the_code_makes_and_no_other() {
         unlisted.is_empty(),
         "made but not in README.md: {unlisted:?}"
     );
-    let unmade: Vec<_> = documented.difference(&made).collect();
+    // Two checks are named through a variable, which the scan cannot see.
+    let unmade: Vec<_> = documented
+        .difference(&made)
+        .filter(|name| !["resources.listed", "prompts.listed"].contains(&name.as_str()))
+        .collect();
     assert!(unmade.is_empty(), "in README.md but not made: {unmade:?}");
+}
+
+/// The other way of finding them out: every finding of real runs, whatever
+/// way its name was made, is one the guide lists.
+#[test]
+fn every_finding_of_a_run_is_a_check_the_guide_lists() {
+    let documented = documented();
+    for mode in ["good", "bad", "mislistens"] {
+        let report = callboard_check::check(&callboard_check::Options {
+            command: vec![
+                env!("CARGO_BIN_EXE_fixture-server").to_owned(),
+                mode.to_owned(),
+            ],
+            wait: std::time::Duration::from_secs(2),
+            patience: std::time::Duration::from_millis(500),
+            probes: None,
+        })
+        .expect("the fixture starts");
+        assert!(report.findings.len() > 20, "{mode}");
+        for finding in &report.findings {
+            assert!(
+                documented.contains(&finding.check),
+                "{mode}: {} is not in README.md",
+                finding.check
+            );
+        }
+    }
 }

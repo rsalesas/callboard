@@ -138,6 +138,8 @@ which fails when the reply is not what the probe expects.
 | `tools.closed-schemas` | warns | Every input schema refuses undeclared arguments. |
 | `tools.unknown-tool` | fails | A call to a tool that does not exist is refused with -32602. |
 | `tools.nameless-call` | fails | A call with no name is refused with -32602. |
+| `resources.listed` | fails | `resources/list` answers with a list when resources are declared. When they are not, it is refused with -32601, and anything else is a warning. |
+| `prompts.listed` | fails | The same, for `prompts/list`. |
 | `resources.unknown` | fails | Reading a resource that does not exist is an error. Made only of a server that declares resources. |
 | `stateless.offered` | warns | Discovery lists the stateless revision. The rest of this group is not run when it does not. |
 | `stateless.discover` | fails | `server/discover` answers with a complete result, capabilities, and how long it may be kept and for whom. |
