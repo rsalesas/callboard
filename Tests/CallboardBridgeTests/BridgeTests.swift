@@ -84,7 +84,7 @@ final class ScriptedApp: @unchecked Sendable {
 /// A Relay between a pair of pipes and a scripted App.
 final class Harness: @unchecked Sendable {
     let app = ScriptedApp()
-    private let toRelay = Pipe()
+    let toRelay = Pipe()
     private let fromRelay = Pipe()
     private let condition = NSCondition()
     private var lines: [JSON] = []
@@ -182,6 +182,12 @@ struct RelayTests {
         #expect(call["result"]?["structuredContent"]?["code"] == "E_APP_GONE")
         #expect(call["result"]?["structuredContent"]?["ok"] == false)
         #expect(call["error"] == nil)
+
+        // A line nobody can read is said to be so, since no app is there to say it.
+        try? harness.toRelay.fileHandleForWriting.write(contentsOf: Data("{not json\n".utf8))
+        let unread = try #require(harness.next())
+        #expect(unread["error"]?["code"] == -32700)
+        #expect(unread["id"] == JSON.null)
 
         // The notification, and the host's own reply to something, got nothing.
         harness.send(["jsonrpc": "2.0", "id": 9, "result": [:]])

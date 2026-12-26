@@ -779,7 +779,6 @@
     <li><strong>The App's accepting loop</strong> is not wired: the transport's socket server does not yet ask the Peer policy before reading, so an App calls the policy itself on each accepted socket.</li>
     <li><strong>Hand-over (§8.5)</strong> is not provided; it waits on Q7.</li>
     <li><strong>Roles</strong> are carried in hello and left to the App to enforce.</li>
-    <li><strong>An unreadable line from the Host</strong> is passed to the App as it is; with no App to answer, the Host gets no parse error.</li>
     <li><strong>Allowed and earlier-helper verdicts against a signed build</strong> have been exercised only with an unsigned test process: refusal, and acceptance by listed hash. <span class="chip chip-verify">verify</span> A signed helper and App confirm the requirement path before an adopter ships on it.</li>
   </ul>
 </section>

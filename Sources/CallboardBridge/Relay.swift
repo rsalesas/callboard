@@ -96,7 +96,12 @@ public final class Relay: @unchecked Sendable {
         if let name = Self.hostName(in: message) { lock.withLock { host = name } }
 
         guard let channel = connected() else {
-            if let pending { write(lost(pending, hint: "Open \(settings.appName), then try again.")) }
+            if let pending {
+                write(lost(pending, hint: "Open \(settings.appName), then try again."))
+            } else if message == nil {
+                // Nobody is there to say the line could not be read.
+                write(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
+            }
             return
         }
         if let pending {
