@@ -53,6 +53,7 @@
 import Foundation
 import os
 import CallboardJSON
+import CallboardTransport
 
 public struct StdioTransport: Sendable {
     private let input: Int32
@@ -66,7 +67,7 @@ public struct StdioTransport: Sendable {
     /// between a relay and its application allows a line four times this
     /// (`SocketServer.defaultMaxLineBytes`), so whatever is accepted here
     /// fits there with the relay's wrapping around it.
-    public static let defaultMaxLineBytes = 16 << 20
+    public static let defaultMaxLineBytes = PipeLines.defaultLimit
 
     /// The descriptors are parameters so a test can hand it two pipes.
     public init(input: Int32 = STDIN_FILENO, output: Int32 = STDOUT_FILENO,
@@ -320,78 +321,5 @@ public struct StdioTransport: Sendable {
             bytes = bytes.dropFirst(written)
         }
         return true
-    }
-}
-
-/// Bytes off a pipe, cut into lines at the byte 0x0A and nowhere else.
-///
-/// A pipe promises bytes, not messages: a partial line is held until its
-/// newline arrives. A line that arrives in a hundred reads is searched for
-/// its newline once, not a hundred times: only the bytes a read brought are
-/// looked at, since those before them are known to hold none. Looking
-/// through everything held on every read made a 4 MiB line cost as much as
-/// a hundred megabytes of them.
-///
-/// A line is held only up to `limit` bytes, its newline not counted. One
-/// that runs past it is given up at that moment: what was held of it is
-/// let go, and the rest is looked at for its newline and kept nowhere, so
-/// a host that never sends one costs a read's worth of memory and no more.
-/// When the newline comes the line is reported as too long, in its place
-/// among the others, and the line after it is read as any other.
-struct PipeLines {
-    enum Line: Equatable, Sendable {
-        case text([UInt8])
-        /// A line longer than the limit. Its bytes were not kept.
-        case tooLong
-    }
-
-    let limit: Int
-    private var pending: [UInt8] = []
-    /// Inside a line already known to be too long.
-    private var skipping = false
-    /// How many bytes have been looked at for a newline, in all. For the
-    /// test that holds this to one look per byte.
-    private(set) var examined = 0
-    /// The most bytes of unfinished line ever held at once. For the test
-    /// that holds this to the limit however long the line.
-    private(set) var mostHeld = 0
-
-    init(limit: Int = StdioTransport.defaultMaxLineBytes) { self.limit = max(0, limit) }
-
-    /// Takes what a read produced and gives back the lines it completed,
-    /// in order, without their newlines. Empty lines are given too; whoever
-    /// reads them decides they are nothing.
-    mutating func append(_ chunk: ArraySlice<UInt8>) -> [Line] {
-        var lines: [Line] = []
-        var rest = chunk
-        examined += chunk.count
-        while let newline = rest.firstIndex(of: 0x0A) {
-            keep(rest[..<newline])
-            lines.append(skipping ? .tooLong : .text(pending))
-            pending = []
-            skipping = false
-            rest = rest[(newline + 1)...]
-        }
-        keep(rest)
-        return lines
-    }
-
-    /// The input ended: a last line with no newline after it is still a
-    /// line, and one too long is still too long.
-    mutating func finish() -> Line? {
-        defer { pending = []; skipping = false }
-        if skipping { return .tooLong }
-        return pending.isEmpty ? nil : .text(pending)
-    }
-
-    private mutating func keep(_ part: ArraySlice<UInt8>) {
-        guard !skipping else { return }
-        if pending.count + part.count > limit {
-            skipping = true
-            pending = []
-        } else {
-            pending.append(contentsOf: part)
-            mostHeld = max(mostHeld, pending.count)
-        }
     }
 }
