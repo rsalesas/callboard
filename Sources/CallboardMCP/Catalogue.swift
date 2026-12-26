@@ -39,15 +39,20 @@ public struct Catalogue: Sendable, Equatable {
             for key in ["outputSchema", "annotations"] {
                 if let value = tool[key], value.objectValue != nil { entry.append((key, value)) }
             }
+            if let icons = Self.icons(of: tool) { entry.append(("icons", icons)) }
             return .object(JSONObject(entry))
         }
         toolNames = Set((raw["tools"]?.arrayValue ?? []).compactMap { $0["name"]?.stringValue })
         let listed = raw["resources"]?.arrayValue ?? []
         resources = listed.map { resource in
-            ["uri": resource["uri"] ?? "",
-             "name": resource["name"] ?? "",
-             "mimeType": resource["mimeType"] ?? "application/json",
-             "description": resource["description"] ?? ""]
+            var entry: [(String, JSON)] = [
+                ("uri", resource["uri"] ?? ""),
+                ("name", resource["name"] ?? ""),
+                ("mimeType", resource["mimeType"] ?? "application/json"),
+                ("description", resource["description"] ?? ""),
+            ]
+            if let icons = Self.icons(of: resource) { entry.append(("icons", icons)) }
+            return .object(JSONObject(entry))
         }
         var types: [String: String] = [:]
         for resource in listed {
@@ -56,10 +61,23 @@ public struct Catalogue: Sendable, Equatable {
         }
         mimeTypes = types
         prompts = (raw["prompts"]?.arrayValue ?? []).map { prompt in
-            ["name": prompt["name"] ?? "",
-             "description": prompt["description"] ?? "",
-             "arguments": prompt["arguments"] ?? []]
+            var entry: [(String, JSON)] = [
+                ("name", prompt["name"] ?? ""),
+                ("description", prompt["description"] ?? ""),
+                ("arguments", prompt["arguments"] ?? []),
+            ]
+            if let icons = Self.icons(of: prompt) { entry.append(("icons", icons)) }
+            return .object(JSONObject(entry))
         }
+    }
+
+    /// Icons for a tool, a resource or a prompt, which revision 2025-11-25
+    /// lets a server give: a list, passed on when the engine gave one. A
+    /// host on an earlier revision finds a field it does not know and
+    /// leaves it.
+    private static func icons(of entry: JSON) -> JSON? {
+        guard let icons = entry["icons"], icons.arrayValue != nil else { return nil }
+        return icons
     }
 
     /// Whether the engine listed a tool by this name.

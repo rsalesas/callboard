@@ -18,7 +18,7 @@ import Foundation
 import CallboardTransport
 
 /// The protocol versions this server will agree to, preferred first.
-public let MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+public let MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
 /// The protocol versions with no opening exchange: a request names its own,
 /// under `params._meta`, and is answered without a session (SPEC §5.1).

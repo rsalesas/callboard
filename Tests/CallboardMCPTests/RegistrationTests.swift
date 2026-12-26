@@ -147,7 +147,7 @@ struct ProtocolTests {
         let server = MCPServer(engine: FakeEngine(ready: false))
         let reply = try #require(await server.handle(line:
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#))
-        #expect(reply["result"]?["protocolVersion"]?.stringValue == "2025-06-18")
+        #expect(reply["result"]?["protocolVersion"]?.stringValue == "2025-11-25")
     }
 
     @Test("agrees to an older version it knows, rather than insisting on the newest")
