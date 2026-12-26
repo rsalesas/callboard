@@ -42,6 +42,15 @@ public protocol EngineClient: Sendable {
     /// Resource URIs that changed since last asked, oldest first, for
     /// `notifications/resources/updated`. Asking empties the list.
     func drainUpdates() async -> [String]
+
+    /// Whether nothing an earlier call started is still running: false
+    /// while a tool that passed its deadline has not returned. An engine
+    /// that cannot outlive its calls need not say.
+    func isSettled() async -> Bool
+}
+
+extension EngineClient {
+    public func isSettled() async -> Bool { true }
 }
 
 /// Why an engine did not answer, or — for `read` and `prompt` — what it

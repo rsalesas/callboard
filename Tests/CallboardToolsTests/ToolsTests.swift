@@ -222,3 +222,31 @@ struct EngineTests {
         #expect(unknown["error"]?["code"]?.numberValue == -32602)
     }
 }
+
+@Suite("a tool past its deadline, and hand-over")
+struct LingeringTests {
+    @Test("a tool still running past its deadline means the moment is not safe, though its call was answered")
+    func lingeringIsNotQuiet() async throws {
+        var table = ToolTable(prefix: "example_")
+        table.deadline = .milliseconds(40)
+        table.add(Tool("example_stubborn", title: "Stubborn", description: "Ignores being told to stop.", kind: .read)
+            .input(Schema.object)) { _ in
+            // Deaf to cancellation, as a tool in the middle of a write may be.
+            await withCheckedContinuation { done in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { done.resume() }
+            }
+            return [:]
+        }
+        let server = MCPServer(engine: ToolEngine(table, name: "example", version: "1", instructions: ""))
+        let line = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"example_stubborn"}}"#
+        let reply = try #require(await server.handle(line: line))
+        #expect(reply["result"]?["content"]?[0]?["text"]?.stringValue?.contains("E_TIMEOUT") == true)
+
+        // Answered, and yet not over.
+        await server.hold()
+        #expect(await server.isQuiet == false)
+        #expect(await server.handOver() == nil)
+        #expect(await server.quiet(within: .seconds(3)))
+        #expect(await server.handOver() != nil)
+    }
+}

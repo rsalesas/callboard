@@ -35,7 +35,7 @@ public actor MCPServer {
     /// The open `subscriptions/listen` requests of the stateless revision,
     /// oldest first: each one's id, which is its subscription's, and the
     /// resources it asked to hear about.
-    private var listening: [(key: String, id: JSON, uris: Set<String>)] = []
+    private var listening: [(key: String, id: JSON, uris: [String], tools: Bool)] = []
     /// Changes a session subscribed to that could not be announced yet,
     /// because its handshake had not happened when they were drained.
     private var held: [String] = []
@@ -45,13 +45,54 @@ public actor MCPServer {
     private let name: String
     private let version: String
 
+    // Hand-over (SPEC §5.5). What a session agreed and what the host was
+    // last told are kept so that they can be carried to another server.
+    /// Whether this server's product hands over, and so says that a
+    /// changed tool list is announced.
+    private let handsOver: Bool
+    private var agreed: String?
+    private var client = JSON.null
+    private var clientCapabilities = JSON.null
+    /// What this session was told at its handshake, which holds for its life.
+    private var announcesTools = false
+    /// The digest of the tool list the host was last given.
+    private var listed: String?
+    /// Whether `listed` came from another server and is yet to be compared.
+    private var carried = false
+    /// Messages being answered at this moment.
+    private var inFlight = 0
+    /// Set while holding: how many messages may be held.
+    private var holding: Int?
+    private var heldMessages: [JSON] = []
+    /// Held messages this server is to answer itself.
+    private var backlog: [JSON] = []
+    /// Tells the transport that something is owed while the host is quiet.
+    private var wake: (@Sendable () -> Void)?
+
     /// - Parameters:
     ///   - name, version: what `serverInfo` says when the engine's catalogue
     ///     does not say otherwise — typically the product's command and version.
-    public init(engine: any EngineClient, name: String = "mcp-server", version: String = "0") {
+    ///   - handsOver: whether the product may hand a connection to a newer
+    ///     build of itself. A server that does tells its host that a changed
+    ///     tool list is announced, since after a hand-over it may be.
+    ///   - resuming: what another server left for this one.
+    public init(engine: any EngineClient, name: String = "mcp-server", version: String = "0",
+                handsOver: Bool = false, resuming: HandOver? = nil) {
         self.engine = engine
         self.name = name
         self.version = version
+        self.handsOver = handsOver
+        guard let resuming else { return }
+        initialised = resuming.revision != nil
+        agreed = resuming.revision
+        client = resuming.client
+        clientCapabilities = resuming.capabilities
+        announcesTools = resuming.announcesTools
+        subscribed = Set(resuming.subscriptions)
+        listening = resuming.listening.map { ($0.id.stringified(), $0.id, $0.resources, $0.tools) }
+        listed = resuming.fingerprint
+        carried = true
+        backlog = resuming.held
     }
 
     /// Whether anybody is waiting to hear about a change — which is the
@@ -77,6 +118,25 @@ public actor MCPServer {
     /// reads a line once, to see whether it may be answered out of turn,
     /// and hands over what it read.
     public func handle(message: JSON) async -> JSON? {
+        if let limit = holding {
+            // Held, not refused: whoever serves this host next answers it.
+            if heldMessages.count < limit {
+                heldMessages.append(message)
+                return nil
+            }
+            // Past the limit a request is refused, so that the host is
+            // not left waiting for an answer nobody will give; a
+            // notification, which is owed none, is dropped.
+            guard let id = message["id"], !id.isNull, message["method"] != nil else { return nil }
+            return reply(id: id, code: -32000,
+                         message: "the server is handing over to a new build and is holding all it can; ask again")
+        }
+        inFlight += 1
+        defer { inFlight -= 1 }
+        return await respond(to: message)
+    }
+
+    private func respond(to message: JSON) async -> JSON? {
         // JSON, but not a request: a batch (an array, which no revision
         // this server speaks allows), a bare value, or an object with no
         // method. It is answered, so that a host is not left waiting.
@@ -150,7 +210,10 @@ public actor MCPServer {
         case "server/discover": return await discover(id: id)
         case "ping" where !stateless: return reply(id: id, result: [:])
         case "subscriptions/listen" where stateless: return await listen(id: id, params: params)
-        case "tools/list":   return await listing(id: id, key: "tools") { $0.tools }
+        case "tools/list":
+            let answer = await listing(id: id, key: "tools") { $0.tools }
+            if answer["result"] != nil, let catalogue { listed = Self.fingerprint(of: catalogue) }
+            return answer
         case "tools/call":   return await callTool(id: id, params: params)
         case "resources/list": return await listing(id: id, key: "resources") { $0.resources }
         case "resources/templates/list": return reply(id: id, result: ["resourceTemplates": []])
@@ -188,9 +251,10 @@ public actor MCPServer {
     /// goes, and its id is the request's.
     ///
     /// The acknowledgement names only what will be sent. What a server
-    /// offers is fixed when it starts, so no list ever changes and those
-    /// kinds are left out; a resource is announced when the engine says it
-    /// changed.
+    /// offers is fixed when it starts, so no list changes while it runs;
+    /// the tool list is agreed to only by a server whose product hands
+    /// over, since the build that takes over may list other tools. A
+    /// resource is announced when the engine says it changed.
     private func listen(id: JSON, params: JSON) async -> JSON {
         guard let filter = params["notifications"]?.objectValue else {
             return reply(id: id, code: -32602, message: "subscriptions/listen needs notifications")
@@ -198,6 +262,8 @@ public actor MCPServer {
         // What changed before this was asked is not this subscription's.
         await settle()
         var agreed = JSONObject()
+        let tools = handsOver && filter["toolsListChanged"]?.boolValue == true
+        if tools { agreed["toolsListChanged"] = true }
         var uris: [String] = []
         if let asked = filter["resourceSubscriptions"]?.arrayValue {
             uris = asked.compactMap(\.stringValue)
@@ -206,7 +272,7 @@ public actor MCPServer {
         // An id used again replaces the subscription it named before.
         let key = id.stringified()
         listening.removeAll { $0.key == key }
-        listening.append((key, id, Set(uris)))
+        listening.append((key, id, uris, tools))
         return ["jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
                 "params": ["_meta": [Self.subscriptionKey: id], "notifications": .object(agreed)]]
     }
@@ -266,7 +332,7 @@ public actor MCPServer {
     /// change to a resource is announced in either mode: to a session that
     /// subscribed, and on a listening request that named it.
     private var capabilities: JSON {
-        ["tools": ["listChanged": false],
+        ["tools": ["listChanged": .bool(handsOver)],
          "resources": ["subscribe": true, "listChanged": false],
          "prompts": ["listChanged": false]]
     }
@@ -277,6 +343,10 @@ public actor MCPServer {
         let requested = params["protocolVersion"]?.stringValue ?? ""
         let version = MCP_PROTOCOL_VERSIONS.contains(requested) ? requested : MCP_PROTOCOL_VERSIONS[0]
         initialised = true
+        agreed = version
+        client = params["clientInfo"] ?? .null
+        clientCapabilities = params["capabilities"] ?? .null
+        announcesTools = handsOver
 
         // The instructions come from the engine, not from here (PD1): the
         // MCP layer knows no tool by name, and §10.2's text lives with the
@@ -295,8 +365,9 @@ public actor MCPServer {
     // MARK: - Catalogue-driven listings
 
     /// Asked for once and kept: what a server offers is decided by what it
-    /// was started with (Q15), which is why every capability above says
-    /// `listChanged: false`. A failure is *not* kept, so the next request
+    /// was started with (Q15), which is why no list changes while it runs.
+    /// Only a hand-over to another build can change one, and only the tool
+    /// list is then announced. A failure is *not* kept, so the next request
     /// asks again.
     private func loadCatalogue() async throws -> Catalogue {
         if let catalogue { return catalogue }
@@ -468,6 +539,117 @@ public actor MCPServer {
                  "params": ["_meta": [Self.subscriptionKey: stream.id], "uri": .string($0)]]
             }
         }
+    }
+
+    // MARK: - Hand-over
+
+    /// Whether this is a moment at which nothing would be lost by stopping:
+    /// no message is being answered, and no tool is still running past the
+    /// deadline its call was given.
+    public var isQuiet: Bool {
+        get async {
+            guard inFlight == 0 else { return false }
+            return await engine.isSettled()
+        }
+    }
+
+    /// Waits for a quiet moment. False if none came in time, or the caller
+    /// was cancelled.
+    public func quiet(within patience: Duration) async -> Bool {
+        let until = ContinuousClock.now + patience
+        while !(await isQuiet) {
+            guard ContinuousClock.now < until,
+                  (try? await Task.sleep(for: .milliseconds(10))) != nil else { return false }
+        }
+        return true
+    }
+
+    /// From now on, what arrives is kept and not answered, up to `limit`
+    /// messages. What is already being answered is answered.
+    public func hold(limit: Int = 64) {
+        if holding == nil { holding = max(0, limit) }
+    }
+
+    /// The state of this connection, for the server that takes it over.
+    /// Nil unless the server is holding and the moment is quiet. Taking it
+    /// changes nothing: the server goes on holding, and a later value
+    /// holds whatever arrived in between.
+    public func handOver() async -> HandOver? {
+        guard holding != nil, await isQuiet else { return nil }
+        return HandOver(
+            revision: initialised ? agreed : nil, client: client, capabilities: clientCapabilities,
+            announcesTools: announcesTools, subscriptions: subscribed.sorted(),
+            listening: listening.map { HandOver.Listening(id: $0.id, resources: $0.uris, tools: $0.tools) },
+            fingerprint: listed, held: heldMessages + backlog)
+    }
+
+    /// The hand-over is off: this server answers what it held, and
+    /// carries on.
+    public func release() async {
+        guard holding != nil else { return }
+        holding = nil
+        backlog += heldMessages
+        heldMessages = []
+        await resume()
+        wake?()
+    }
+
+    /// What a server says before it is asked anything more: that the tool
+    /// list changed, if it took over from a server whose host was given a
+    /// different one, and the answers to what was held. Both are left for
+    /// `flushNotifications`, as the pipe is the transport's; the transport
+    /// calls this when it starts. A server that took nothing over and held
+    /// nothing says nothing; the answer is whether anything is owed.
+    @discardableResult
+    public func resume() async -> Bool {
+        if carried {
+            carried = false
+            await announceTools()
+        }
+        let waiting = backlog
+        backlog = []
+        for message in waiting {
+            if let reply = await handle(message: message) { owed.append(reply) }
+        }
+        return !owed.isEmpty
+    }
+
+    /// The transport's way of hearing that something is owed although the
+    /// host has said nothing.
+    public func whenOwed(_ wake: @escaping @Sendable () -> Void) { self.wake = wake }
+
+    /// Tells the host that the tool list is not the one it was given, on
+    /// the paths its revision allows: a session that was told at its
+    /// handshake that this is announced, and each listening request that
+    /// asked for it and was told the same. A host that never asked for the
+    /// list holds none to be stale, and is told nothing.
+    private func announceTools() async {
+        guard let was = listed, let catalogue = try? await loadCatalogue() else { return }
+        let now = Self.fingerprint(of: catalogue)
+        guard was != now else { return }
+        var told = false
+        if initialised, announcesTools {
+            owed.append(["jsonrpc": "2.0", "method": "notifications/tools/list_changed"])
+            told = true
+        }
+        for stream in listening where stream.tools {
+            owed.append(["jsonrpc": "2.0", "method": "notifications/tools/list_changed",
+                         "params": ["_meta": [Self.subscriptionKey: stream.id]]])
+            told = true
+        }
+        // Told once. A host that could not be told still holds the old list.
+        if told { listed = now }
+    }
+
+    /// A short digest of the tool list as a host is given it.
+    static func fingerprint(of catalogue: Catalogue) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in JSON.array(catalogue.tools).stringified().utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        let digits = String(hash, radix: 16)
+        return String(repeating: "0", count: 16 - digits.count) + digits
     }
 
     // MARK: - Prompts

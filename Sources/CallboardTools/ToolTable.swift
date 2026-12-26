@@ -36,6 +36,9 @@ public struct ToolTable: Sendable {
 
     public init(prefix: String) { self.prefix = prefix }
 
+    /// Whether no tool is still running past its deadline.
+    public var isSettled: Bool { lingering.count.withLock { $0 == 0 } }
+
     /// Adds a tool. The handler returns the fields of a success, or throws a
     /// `Refusal`; anything else it throws is reported as `E_INTERNAL`.
     public mutating func add(_ tool: Tool, _ handler: @escaping Handler) {

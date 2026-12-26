@@ -92,11 +92,15 @@ final class Harness: @unchecked Sendable {
     private var ended = false
     private let finished = DispatchSemaphore(value: 0)
 
-    init(role: String? = nil) {
+    private(set) var relay: Relay!
+
+    init(role: String? = nil, fingerprint: String = "aaaa", resuming: Relay.HandOver? = nil) {
         let app = app
+        app.fingerprint = fingerprint
         let relay = Relay(settings: .init(version: "2.1.0", appName: "Example", role: role, patience: 1),
                           input: toRelay.fileHandleForReading, output: fromRelay.fileHandleForWriting,
-                          connect: { app.connect() })
+                          resuming: resuming, connect: { app.connect() })
+        self.relay = relay
         let output = fromRelay
         Thread { [finished] in
             _ = relay.run()
@@ -141,6 +145,75 @@ final class Harness: @unchecked Sendable {
     func close() -> Bool {
         try? toRelay.fileHandleForWriting.close()
         return finished.wait(timeout: .now() + 5) == .success
+    }
+}
+
+@Suite("the relay, handing over")
+struct RelayHandOverTests {
+    /// A Bridge whose Host has said its name and listed, now holding one
+    /// request, and what it leaves for the next.
+    private func left() throws -> Relay.HandOver {
+        let harness = Harness()
+        harness.request(1, "initialize", ["protocolVersion": "2025-06-18", "clientInfo": ["name": "TestHost"]])
+        #expect(try #require(harness.next())["id"] == 1)
+        harness.request(2, "tools/list")
+        #expect(try #require(harness.next())["id"] == 2)
+        // Not holding: nothing to take.
+        #expect(harness.relay.handOver() == nil)
+
+        harness.relay.hold()
+        harness.request(3, "ping")
+        var state = harness.relay.handOver()
+        for _ in 0..<200 where state?.held.count != 1 {
+            Thread.sleep(forTimeInterval: 0.01)
+            state = harness.relay.handOver()
+        }
+        // Held, not forwarded: the App saw the first two lines only.
+        #expect(harness.app.forwarded.count == 2)
+        let taken = try #require(state)
+        #expect(taken.hello == Handshake.Hello(version: "2.1.0", host: "TestHost", fingerprint: "aaaa"))
+        #expect(taken.held.count == 1)
+        let read = try #require(Relay.HandOver(json: try JSON.parse(taken.json.stringified())))
+        #expect(read == taken)
+        return read
+    }
+
+    @Test("the next bridge sends the app the same hello, and the held request is answered through it")
+    func carriedAcross() throws {
+        let next = Harness(resuming: try left())
+        // No line from the Host, and the held request is answered.
+        #expect(try #require(next.next())["id"] == 3)
+        #expect(next.app.hellos == [Handshake.Hello(version: "2.1.0", host: "TestHost", fingerprint: "aaaa")])
+        #expect(next.close())
+    }
+
+    @Test("an app that now serves another list makes the next bridge say so, once, before the held answer")
+    func changedList() throws {
+        let next = Harness(fingerprint: "bbbb", resuming: try left())
+        #expect(try #require(next.next())["method"] == "notifications/tools/list_changed")
+        #expect(try #require(next.next())["id"] == 3)
+        next.request(4, "ping")
+        #expect(try #require(next.next())["id"] == 4)
+        #expect(next.close())
+    }
+
+    @Test("past its limit a holding bridge refuses in the shape of what was asked; let go, it forwards what it held")
+    func limitAndRelease() throws {
+        let harness = Harness()
+        harness.relay.hold(limit: 1)
+        harness.request(1, "ping")
+        harness.request(2, "tools/call", ["name": "example_echo"])
+        let refused = try #require(harness.next())
+        #expect(refused["id"] == 2)
+        #expect(refused["result"]?["isError"] == true)
+        #expect(refused["result"]?["structuredContent"]?["code"] == "E_BUSY")
+        #expect(harness.app.forwarded.isEmpty)
+
+        harness.relay.release()
+        #expect(try #require(harness.next())["id"] == 1)
+        harness.request(3, "ping")
+        #expect(try #require(harness.next())["id"] == 3)
+        #expect(harness.close())
     }
 }
 

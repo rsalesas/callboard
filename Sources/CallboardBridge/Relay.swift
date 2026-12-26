@@ -30,6 +30,29 @@ public final class Relay: @unchecked Sendable {
         }
     }
 
+    /// What one Bridge leaves for the build that takes its place (SPEC
+    /// §5.5): the hello it would send the App now, which carries the
+    /// Host's name and the Fingerprint the Host last listed, and what the
+    /// Host sent while the Bridge was holding.
+    public struct HandOver: Sendable, Equatable {
+        public var hello: Handshake.Hello
+        public var held: [String]
+
+        public init(hello: Handshake.Hello, held: [String] = []) {
+            self.hello = hello
+            self.held = held
+        }
+
+        public var json: JSON {
+            ["handOver": 1, "hello": hello.json["hello"] ?? .null, "held": .array(held.map(JSON.string))]
+        }
+
+        public init?(json: JSON) {
+            guard json["handOver"]?.numberValue == 1, let hello = Handshake.Hello(json: json) else { return nil }
+            self.init(hello: hello, held: json["held"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        }
+    }
+
     /// A request the App has not answered: its id as the Host wrote it, and
     /// the method, which decides the shape of a failure.
     struct Pending {
@@ -55,18 +78,70 @@ public final class Relay: @unchecked Sendable {
     private var listed: String?
     /// The Fingerprint the App serves on the current Connection.
     private var serving: String?
+    /// Set while holding: how many lines may be held.
+    private var holding: Int?
+    private var held: [String] = []
+    /// One line is forwarded at a time, whoever forwards it.
+    private let turn = NSLock()
 
     public init(settings: Settings, input: FileHandle = .standardInput, output: FileHandle = .standardOutput,
-                connect: @escaping @Sendable () -> (any BridgeChannel)?) {
+                resuming: HandOver? = nil, connect: @escaping @Sendable () -> (any BridgeChannel)?) {
         self.settings = settings
         self.input = input
         self.output = output
         self.connect = connect
+        // The Host is not asked its name twice, and the App is told what
+        // the Host last listed: if it now serves another list, the Host
+        // is told so when the Connection is made, as after any reconnect.
+        if let resuming {
+            host = resuming.hello.host
+            listed = resuming.hello.fingerprint
+            held = resuming.held
+        }
+    }
+
+    // MARK: - Hand-over
+
+    /// Whether nothing would be lost by stopping now: the App owes no answer.
+    public var isQuiet: Bool { lock.withLock { inFlight.isEmpty } }
+
+    /// From now on, what the Host sends is kept and not forwarded, up to
+    /// `limit` lines. Past it a request is refused as busy, in the shape of
+    /// what was asked, and a notification is dropped.
+    public func hold(limit: Int = 64) {
+        lock.withLock { if holding == nil { holding = max(0, limit) } }
+    }
+
+    /// What the next Bridge needs. Nil unless this one is holding and
+    /// quiet. Taking it changes nothing.
+    public func handOver() -> HandOver? {
+        lock.withLock {
+            guard holding != nil, inFlight.isEmpty else { return nil }
+            return HandOver(hello: Handshake.Hello(version: settings.version, host: host, fingerprint: listed,
+                                                   role: settings.role), held: held)
+        }
+    }
+
+    /// The hand-over is off: what was held is forwarded, and the Bridge
+    /// carries on.
+    public func release() {
+        lock.withLock { holding = nil }
+        forwardHeld()
+    }
+
+    private func forwardHeld() {
+        let waiting = lock.withLock { () -> [String] in
+            defer { held = [] }
+            return holding == nil ? held : []
+        }
+        waiting.forEach(forward)
     }
 
     /// Relays until the Host closes its end. Returns the exit status.
     public func run() -> Int32 {
         signal(SIGPIPE, SIG_IGN)
+        // What another Bridge held for this one goes first.
+        forwardHeld()
         var buffer = Data()
         while true {
             let chunk = input.availableData
@@ -91,8 +166,28 @@ public final class Relay: @unchecked Sendable {
     }
 
     func forward(_ line: String) {
+        turn.withLock { forwardInTurn(line) }
+    }
+
+    private func forwardInTurn(_ line: String) {
         let message = try? JSON.parse(line)
         let pending = Self.request(in: message)
+        // Holding: kept for whoever serves this Host next.
+        let (kept, full) = lock.withLock { () -> (Bool, Bool) in
+            guard let limit = holding else { return (false, false) }
+            guard held.count < limit else { return (false, true) }
+            held.append(line)
+            return (true, false)
+        }
+        if kept { return }
+        if full {
+            if let pending {
+                write(Self.failed(pending, Handshake.Refused(
+                    code: "E_BUSY", error: "\(settings.appName) is being replaced by a new build.",
+                    hint: "Try again in a moment.")))
+            }
+            return
+        }
         if let name = Self.hostName(in: message) { lock.withLock { host = name } }
 
         guard let channel = connected() else {

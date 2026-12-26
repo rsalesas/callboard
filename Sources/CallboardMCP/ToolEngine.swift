@@ -41,4 +41,6 @@ public struct ToolEngine: EngineClient {
     }
 
     public func drainUpdates() async -> [String] { [] }
+
+    public func isSettled() async -> Bool { table.isSettled }
 }

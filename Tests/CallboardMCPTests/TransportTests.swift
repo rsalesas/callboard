@@ -131,6 +131,41 @@ struct OutOfTurnTests {
         #expect(await engine.finished == 1)
     }
 
+    @Test("a server that took a connection over answers what was held before it reads anything")
+    func resumedOverThePipe() async throws {
+        let first = MCPServer(engine: FakeEngine())
+        _ = await first.handle(line: request(1, "initialize", ["protocolVersion": "2025-06-18"]))
+        await first.hold()
+        #expect(await first.handle(line: request(7, "ping")) == nil)
+        let state = try #require(await first.handOver())
+
+        let session = Session()
+        session.send(request(8, "tools/list") + "\n")
+        session.hangUp()
+        await session.transport().run(MCPServer(engine: FakeEngine(), resuming: state))
+        let replies = try session.transcript()
+        // No initialize was sent on this pipe, and none was needed.
+        #expect(replies.map { $0["id"]?.numberValue } == [7, 8])
+        #expect(replies[1]["result"]?["tools"]?.arrayValue != nil)
+    }
+
+    @Test("a server that stops holding answers what it held, though the host says nothing more")
+    func releasedOverThePipe() async throws {
+        let server = MCPServer(engine: FakeEngine())
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(request(1, "ping") + "\n" + wait(2, ms: 1))
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await server.release()
+        // Nothing else arrives; the replies must come all the same.
+        try await Task.sleep(for: .milliseconds(200))
+        session.hangUp()
+        await serving.value
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2])
+    }
+
     @Test("a line that is not JSON is answered while a call runs, and the call is still answered")
     func garbageMeanwhile() async throws {
         let session = Session()

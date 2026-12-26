@@ -135,6 +135,16 @@ public struct StdioTransport: Sendable {
         /// Messages handed to the worker and not yet answered.
         var waiting = 0
 
+        // A server that took a connection over has things to say before
+        // it is asked anything; one that did not says nothing here. Later,
+        // a server that stops holding says so by a tick.
+        await server.whenOwed { continuation.yield(.tick) }
+        if await server.resume() {
+            for line in await server.flushNotifications() {
+                if !write(line) { return }
+            }
+        }
+
         // At most one tick waits in the queue at a time, however long the
         // request in front of it takes: an export does not come back to a
         // few hundred of them.
