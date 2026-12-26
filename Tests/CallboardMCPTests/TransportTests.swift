@@ -81,6 +81,36 @@ private func wait(_ id: Int, ms: Int) -> String {
     request(id, "tools/call", ["name": "wait", "arguments": ["ms": .number(Double(ms))]]) + "\n"
 }
 
+@Suite("lines off the pipe")
+struct PipeLinesTests {
+    @Test("a line is what lies between two newlines, however the reads fall")
+    func splitting() {
+        var lines = PipeLines()
+        #expect(lines.append(Array("one\ntw".utf8)[...]) == [Array("one".utf8)])
+        #expect(lines.append(Array("o".utf8)[...]).isEmpty)
+        #expect(lines.append(Array("\n\nthree\r\nfo".utf8)[...]) == [Array("two".utf8), [], Array("three\r".utf8)])
+        #expect(lines.finish() == Array("fo".utf8))
+        #expect(lines.finish() == nil)
+        // A slice that does not start at zero is read where it starts.
+        let padded = Array("__a\nb\n".utf8)
+        #expect(lines.append(padded[2...]) == [[0x61], [0x62]])
+    }
+
+    @Test("a long line is searched for its newline once, not once per read")
+    func oneLookPerByte() {
+        // 4 MiB in the 64 KiB reads the transport makes. Looking through
+        // everything held on each read would examine some 130 MiB here.
+        var lines = PipeLines()
+        let chunk = [UInt8](repeating: 0x78, count: 65536)
+        for _ in 0..<64 { #expect(lines.append(chunk[...]).isEmpty) }
+        let found = lines.append([0x0A, 0x79][...])
+        #expect(found.count == 1)
+        #expect(found.first?.count == 4 << 20)
+        #expect(lines.examined == (4 << 20) + 2)
+        #expect(lines.finish() == [0x79])
+    }
+}
+
 @Suite("the stdio loop while a call runs")
 struct OutOfTurnTests {
     @Test("ping is answered while a call runs, and everything else waits its turn behind it")
@@ -209,6 +239,28 @@ struct OutOfTurnTests {
         session.hangUp()
         await serving.value
         #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2])
+    }
+
+    @Test("a 4 MiB line that is not a message is answered, and the next request with it, in well under a second each")
+    func hugeLine() async throws {
+        let session = Session()
+        let transport = session.transport()
+        let serving = Task { await transport.run(MCPServer(engine: FakeEngine())) }
+        // Written from another thread: a pipe holds far less than this, so
+        // the writer has to be read from while it writes.
+        let began = ContinuousClock.now
+        let writing = Task.detached {
+            session.send(String(repeating: "x", count: 4 << 20) + "\n" + request(2, "ping") + "\n")
+            session.hangUp()
+        }
+        await writing.value
+        await serving.value
+        let took = ContinuousClock.now - began
+        let replies = try session.transcript()
+        #expect(replies.map { $0["error"]?["code"]?.numberValue } == [-32700, nil])
+        #expect(replies.last?["id"] == 2)
+        // The quadratic reader took eight seconds here in a debug build.
+        #expect(took < .seconds(2), "took \(took)")
     }
 
     @Test("a line that is not JSON is answered while a call runs, and the call is still answered")

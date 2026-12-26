@@ -245,21 +245,15 @@ public struct StdioTransport: Sendable {
     private func startReader(_ continuation: AsyncStream<Event>.Continuation) {
         let fd = input
         let thread = Thread {
-            var pending: [UInt8] = []
+            var lines = PipeLines()
             var chunk = [UInt8](repeating: 0, count: 65536)
             while true {
                 let count = read(fd, &chunk, chunk.count)
                 if count < 0, errno == EINTR { continue }
                 if count <= 0 { break }
-                pending.append(contentsOf: chunk[0..<count])
-                // A pipe promises bytes, not messages: a partial line is
-                // held until its newline arrives.
-                while let newline = pending.firstIndex(of: 0x0A) {
-                    continuation.yield(.line(Array(pending[..<newline])))
-                    pending.removeSubrange(...newline)
-                }
+                for line in lines.append(chunk[0..<count]) { continuation.yield(.line(line)) }
             }
-            if !pending.isEmpty { continuation.yield(.line(pending)) }
+            if let last = lines.finish() { continuation.yield(.line(last)) }
             // Not the end of the events: replies to what was read are
             // still to come from the worker.
             continuation.yield(.inputClosed)
@@ -289,5 +283,47 @@ public struct StdioTransport: Sendable {
             bytes = bytes.dropFirst(written)
         }
         return true
+    }
+}
+
+/// Bytes off a pipe, cut into lines at the byte 0x0A and nowhere else.
+///
+/// A pipe promises bytes, not messages: a partial line is held until its
+/// newline arrives. A line that arrives in a hundred reads is searched for
+/// its newline once, not a hundred times: only the bytes a read brought are
+/// looked at, since those before them are known to hold none. Looking
+/// through everything held on every read made a 4 MiB line cost as much as
+/// a hundred megabytes of them.
+struct PipeLines {
+    private var pending: [UInt8] = []
+    /// How many bytes have been looked at for a newline, in all. For the
+    /// test that holds this to one look per byte.
+    private(set) var examined = 0
+
+    /// Takes what a read produced and gives back the lines it completed,
+    /// in order, without their newlines. Empty lines are given too; whoever
+    /// reads them decides they are nothing.
+    mutating func append(_ chunk: ArraySlice<UInt8>) -> [[UInt8]] {
+        var lines: [[UInt8]] = []
+        var rest = chunk
+        examined += chunk.count
+        while let newline = rest.firstIndex(of: 0x0A) {
+            if pending.isEmpty {
+                lines.append(Array(rest[..<newline]))
+            } else {
+                pending.append(contentsOf: rest[..<newline])
+                lines.append(pending)
+                pending = []
+            }
+            rest = rest[(newline + 1)...]
+        }
+        pending.append(contentsOf: rest)
+        return lines
+    }
+
+    /// The input ended: a last line with no newline after it is still a line.
+    mutating func finish() -> [UInt8]? {
+        defer { pending = [] }
+        return pending.isEmpty ? nil : pending
     }
 }
