@@ -172,7 +172,7 @@
       between the process a host launches and that app.
     </p>
     <dl class="meta-row">
-      <div><dt>Version</dt><dd>0.6 — skeleton</dd></div>
+      <div><dt>Version</dt><dd>0.7 — skeleton</dd></div>
       <div><dt>Date</dt><dd>2026-12-26</dd></div>
       <div><dt>Status</dt><dd>Draft for design conversation</dd></div>
       <div><dt>Repo</dt><dd>callboard</dd></div>
@@ -478,8 +478,9 @@
     <li><strong>Mode is read from the request.</strong> A request carrying the stateless metadata is handled statelessly; anything else is handled under the Session. A Host never has to be told which the Server prefers.</li>
     <li><strong>Discovery is always answered.</strong> <code>server/discover</code> returns the supported Revisions, the capabilities and the instructions, in either mode.</li>
     <li><strong>A stateless result says what it is and how long it may be kept.</strong> Every result is marked complete and names the Server. Discovery, the listings and a resource read also carry a lifetime and a scope: five minutes for a listing that only changes with the build, none for a resource listing or a read, and always private. A tool call and a prompt carry neither.</li>
-    <li><strong>Both kits answer statelessly.</strong> The Swift protocol layer and the crate apply the three rules above alike, and the Checker holds both to them. The Swift layer does not yet agree the newest sessioned Revision: asked for it, it answers with the one before.</li>
-    <li><strong>A stateless request is held to its Revision only.</strong> The Revision also requires the client's capabilities in every request's metadata and refuses one without them as invalid parameters. Neither kit checks for them yet; a request that names only its Revision is served.</li>
+    <li><strong>Both kits answer statelessly.</strong> The Swift protocol layer and the crate apply the three rules above alike, and the Checker holds both to them. Both agree the same four sessioned Revisions. Of what the newest of those added, the Swift layer passes on the icons a product gives for a tool, a resource or a prompt; tasks, elicitation by address and sampling with tools are optional, no product on the kit uses them, and neither kit serves them. <span class="chip chip-verify">verify</span> That the Schema subset of §6.3 reads the same under the schema dialect that Revision makes the default has not been checked keyword by keyword.</li>
+    <li><strong>A stateless request must say what its client can do.</strong> The Revision requires the client's capabilities in every request's metadata and calls a request without them malformed. Both kits refuse one with −32602, whatever the method, discovery and the listening request included: the Revision exempts none. A Revision the kit does not speak is still said first, so a Host picks another before anything else about its request matters. <span class="chip chip-verify">verify</span> S4: no Host has yet been observed asking statelessly, so that every Host sends its capabilities is unconfirmed.</li>
+    <li><strong>The stateless Revision has no opening exchange.</strong> An <code>initialize</code> that names it is refused with −32601 and the Revisions the kit speaks. The Revision leaves the code to the Server; −32601 is the kit's choice, since under that Revision the method does not exist. The notice that follows an opening exchange is a notice like any other: it is not answered, and it starts no Session.</li>
     <li><strong>Use before <code>initialize</code> is tolerated.</strong> A sessioned request that arrives before the opening exchange is answered under the newest sessioned Revision. Hosts differ on ordering, and refusing costs a person a working tool. <span class="chip chip-verify">verify</span> S4 confirms no Host depends on a refusal.</li>
   </ul>
 
@@ -494,16 +495,16 @@
       <tr><td><code>tools/list</code></td><td>The Tools, each with title, description, input Schema and Hints.</td><td>Catalogue</td></tr>
       <tr><td><code>tools/call</code></td><td>Validates the arguments against the Schema (P4), runs the Tool, returns the Envelope as §7.</td><td>Engine</td></tr>
       <tr><td><code>resources/list</code> · <code>templates/list</code> · <code>read</code></td><td>Published and read when the Catalogue declares resources; otherwise the capability is not advertised.</td><td>Engine</td></tr>
-      <tr><td><code>resources/subscribe</code> · <code>unsubscribe</code></td><td>Change notices, without duplicates, sent between calls. Sessioned Revisions only, and in the Swift kit only: the stateless Revision replaced them with the listening request below, and the crate serves that alone (§9.5).</td><td>Engine</td></tr>
-      <tr><td><code>subscriptions/listen</code></td><td>The stateless Revision's one long-lived request. It is acknowledged with a notice and not answered; the notice carries the request's identifier, which is the subscription's from then on, and is the first thing said of it. The acknowledgement names only what will be sent: changes to the resources asked about, and never a changed list, since what a Server offers is fixed when it starts. A changed resource is announced once on each subscription that named it, under that subscription's identifier. Cancelling the request ends the subscription without a reply, and so does the Host going. A Server never ends one itself.</td><td>Engine</td></tr>
+      <tr><td><code>resources/subscribe</code> · <code>unsubscribe</code></td><td>Change notices, without duplicates, sent between calls, to whoever was subscribed when the kit learned of the change: nothing is kept for a later subscriber. Sessioned Revisions only, and in the Swift kit only: the stateless Revision replaced them with the listening request below, and the crate serves that alone (§9.5).</td><td>Engine</td></tr>
+      <tr><td><code>subscriptions/listen</code></td><td>The stateless Revision's one long-lived request. It is acknowledged with a notice and not answered; the notice carries the request's identifier, which is the subscription's from then on, and is the first thing said of it. The acknowledgement names only what will be sent: changes to the resources asked about, and no changed list but one. What a Server offers is fixed when it starts, so no list changes while it runs; the tool list is agreed to by a Server whose product hands over (§8.5), since the build that takes over may list other tools. A changed resource is announced once on each subscription that named it, under that subscription's identifier, and a change nobody was listening for is told to nobody afterwards, in either kit. Cancelling the request ends the subscription without a reply, and so does the Host going. A Server never ends one itself.</td><td>Engine</td></tr>
       <tr><td><code>prompts/list</code> · <code>get</code></td><td>As resources: advertised only when declared.</td><td>Engine</td></tr>
       <tr><td><code>notifications/cancelled</code></td><td>Stops the named call (§5.4), or ends the subscription the named listening request opened. No reply is sent for either.</td><td>The layer itself</td></tr>
-      <tr><td><code>notifications/tools/list_changed</code></td><td>Sent when the Fingerprint a Host listed is no longer the one served (§8.4).</td><td>The layer itself</td></tr>
+      <tr><td><code>notifications/tools/list_changed</code></td><td>Sent when the Fingerprint a Host listed is no longer the one served: by a Bridge after a reconnect (§8.4), and by a Server that took a connection over from a build with another list (§8.5). A session is sent it only if its opening exchange said a changed list is announced; statelessly it is sent only on a listening request that asked for it.</td><td>The layer itself</td></tr>
     </tbody>
   </table>
   </div>
   <ul>
-    <li><strong>Capabilities are derived, never declared by hand.</strong> A capability is advertised when, and only when, the Catalogue has something behind it. A Server cannot claim logging, prompts or resources it does not serve. In the crate that reaches subscriptions: a Server says it announces changed resources only when the product has taken the means to announce them, and only to a Host asking statelessly, since a session there has no way to subscribe.</li>
+    <li><strong>Capabilities are derived, never declared by hand.</strong> A capability is advertised when, and only when, the Catalogue has something behind it. A Server cannot claim logging, prompts or resources it does not serve. In the crate that reaches subscriptions: a Server says it announces changed resources only when the product has taken the means to announce them, and only to a Host asking statelessly, since a session there has no way to subscribe. In both kits a changed tool list is advertised only by a Server whose product has taken the hand-over hook (§8.5).</li>
     <li><strong>Product methods are namespaced.</strong> A product may add methods under its own command name for its own command-line use; a Host's Connection is refused them.</li>
   </ul>
 
@@ -521,8 +522,8 @@
   <div class="block">
     <h4>How calls run <span class="chip chip-proposed">proposed</span></h4>
     <dl>
-      <dt>Reading</dt><dd>The reader never waits on a call. It reads the next line while a call runs, which is what lets <code>ping</code> and cancellation arrive.</dd>
-      <dt>Order</dt><dd>A product chooses one of two modes when it builds its Server: <em>in turn</em>, where calls run one at a time in arrival order, or <em>together</em>, where up to a set number run at once and replies leave as they finish. <span class="chip chip-open">open</span> Q5 — which is the default.</dd>
+      <dt>Reading</dt><dd>The reader never waits on a call. It reads the next line while a call runs, which is what lets <code>ping</code> and cancellation arrive. In the Swift layer what runs beside the reader is a tool call, a resource read or a prompt, one at a time: <code>ping</code> is answered while one runs, a cancellation stops the call it names or keeps it from starting, and every other request waits its turn behind the call. One loop writes every line.</dd>
+      <dt>Order</dt><dd>A product chooses one of two modes when it builds its Server: <em>in turn</em>, where calls run one at a time in arrival order, or <em>together</em>, where up to a set number run at once and replies leave as they finish. <span class="chip chip-open">open</span> Q5 — which is the default. The Swift layer offers in turn only.</dd>
       <dt>Cancellation</dt><dd>A cancelled call is signalled to stop through the language's own mechanism, and its reply is dropped. Anything queued for delivery with that reply — pending events, say — stays queued for the next one.</dd>
       <dt>Deadline</dt><dd>Every call has a deadline. When it passes, the Host receives a refusal with a timeout Code and the call is cancelled as above.</dd>
       <dt>A tool that does not stop</dt><dd>Cancelling asks; it cannot compel. In turn, no tool is started beside one that has passed its deadline and not yet returned: the next call waits for it, up to its own deadline, and is then refused with a busy Code without having run. A product whose tools share state can therefore rely on one at a time.</dd>
@@ -762,11 +763,30 @@
   updated, or a Tool became unavailable — the Bridge sends the Host one list-changed notice. A Host that never listed
   is sent nothing.</p>
 
-  <h3><span class="n">8.5</span>Hand-over <span class="chip chip-proposed">proposed</span></h3>
-  <p>When a Server's own executable has been replaced by a newer build, it may re-execute as that build between
-  requests, keeping its standard streams, so the Host's conversation continues. The kit provides the moment and the
-  state to carry — the Session, and for a Bridge the listed Fingerprint — and the notice to the Host afterwards.
-  Deciding that a newer build is present is the updater's business. <span class="chip chip-open">open</span> Q7.</p>
+  <h3><span class="n">8.5</span>Hand-over <span class="chip chip-decided">decided</span></h3>
+  <p>A product's updater owns hand-over. It knows that a newer build is present, it replaces the process, and it
+  carries what must survive from one to the other. The kit offers it a hook and nothing else (D10): both kits'
+  Servers have it, and the Bridge's relay. Nothing in the kit knows about updates, about versions on disk, or about
+  one process becoming another.</p>
+  <div class="block">
+    <h4>The hook <span class="chip chip-proposed">proposed</span></h4>
+    <dl>
+      <dt>Holding</dt><dd>From the moment a product asks, what arrives is kept and not answered, up to a limit the product sets; the Swift layer and the relay take 64 messages unless told otherwise. Past the limit a request is refused, so that a Host is not left waiting for an answer nobody will give: by a Server with the protocol error −32000, by a Bridge with a busy refusal in the shape of what was asked. A notice past the limit is dropped. What was already being answered is answered.</dd>
+      <dt>A safe moment</dt><dd>A Server says whether the moment is quiet, and a product can wait for one. It is quiet when no request is being answered or waiting to be, and no tool is still running past its deadline (§5.4). A Bridge is quiet when the App owes it no answer.</dd>
+      <dt>The state</dt><dd>Holding and quiet, a Server gives a value that reads and writes as JSON, in one format for both kits. It holds, for a Session: the agreed Revision, the Host's name and capabilities, whether the Host was told that a changed tool list is announced, and its resource subscriptions. It holds the open listening requests, the Fingerprint of the tool list the Host was last given, and what was held. A Bridge gives the hello it would send now, which carries the Host's name and the listed Fingerprint, and what it held. Taking the value changes nothing: the Server goes on holding, and a later value holds whatever arrived since.</dd>
+      <dt>Resuming</dt><dd>A Server made from the value goes on with no new opening exchange, and answers what was held before anything it reads. A Bridge made from one sends the App the same hello and forwards what was held.</dd>
+      <dt>The notice</dt><dd>If the tool list is no longer the one the Host was given, the new Server says so once, before the held answers, and only where the Revision allows: to a Session whose opening exchange said that a changed list is announced, and on each listening request that asked for it and was agreed. A Host that never asked for the list is told nothing. A Bridge learns of another list from the App's welcome, as in §8.4.</dd>
+      <dt>Calling it off</dt><dd>A product that does not go through with it lets go. The Server answers what it held, in order and ahead of whatever arrives next, and carries on.</dd>
+    </dl>
+  </div>
+  <p>What the hook does not do:</p>
+  <ul>
+    <li><strong>It does not close the gap between the value and the end of the old process.</strong> A line the old process reads after the value was taken is lost with it. A product takes the value last, immediately before it replaces itself; what a Host sends after that waits in the pipe for the new build.</li>
+    <li><strong>It does not read a value it does not know.</strong> A value in another format is refused, and the build starts as it would for a new Host.</li>
+    <li><strong>It does not announce to a Host that was told nothing would be.</strong> Only a Server whose product has taken the hook says at the opening exchange that a changed tool list is announced; a Session opened by any other is never sent the notice, whatever takes it over.</li>
+    <li><strong>It does not answer out of turn while it catches up.</strong> A Swift Server answering a held call reads nothing until it has; a <code>ping</code> sent in that time waits.</li>
+    <li><strong>It has not been driven by a real updater.</strong> The tests pass the value between two Servers, and between two relays, in one process. <span class="chip chip-verify">verify</span> S1: the first App's updater takes a Server and its Bridge through a replacement with a Host attached.</li>
+  </ul>
 
   <h3><span class="n">8.6</span>What the bridge does not do</h3>
   <ul>
@@ -778,7 +798,7 @@
   <h3><span class="n">8.7</span>What the first version does not yet do <span class="chip chip-proposed">proposed</span></h3>
   <p>The module implements §8.2–§8.4 for the Bridge's side, and the Peer policy and Handshake answers an App needs.</p>
   <ul>
-    <li><strong>Hand-over (§8.5)</strong> is not provided; it waits on Q7.</li>
+    <li><strong>Hand-over (§8.5):</strong> the relay has the hook — holding, the quiet moment, the value, resuming and letting go — and none of what the updater owns. It has been exercised between two relays in one process, not across a real replacement of a Bridge.</li>
     <li><strong>Roles</strong> are carried in hello and left to the App to enforce.</li>
     <li><strong>Allowed and earlier-helper verdicts against a signed build</strong> have been exercised only with an unsigned test process: refusal, and acceptance by listed hash. <span class="chip chip-verify">verify</span> A signed helper and App confirm the requirement path before an adopter ships on it.</li>
   </ul>
@@ -834,7 +854,7 @@
   them. It is not yet what §9 describes in full:</p>
   <ul>
     <li><strong>A session's subscriptions</strong> are not served: a Host is told of a changed resource on the stateless Revision's listening request (§5.2) and in no other way. <code>resources/subscribe</code> is refused as an unknown method, and a session is told there are no subscriptions.</li>
-    <li><strong>A change nobody is listening for is not kept.</strong> A product announces a change as it happens; a Host that begins listening afterwards is not told of it.</li>
+    <li><strong>Hand-over (§8.5):</strong> the crate has the hook. The Session's part of its value carries no resource subscriptions, since the crate serves none; the open listening requests are carried whole.</li>
     <li><strong>String patterns</strong> are not in its Schema, because matching them would add a dependency (P8).</li>
     <li><strong>Signals</strong> are left to the platform's default; the shutdown hook in §9.4 is not there.</li>
     <li><strong>Derived schemas</strong> wait on Q4. Meanwhile a product may publish a Schema it already has, as it stands; the kit then checks only that required arguments are present and no undeclared one is, and the rest is checked when the tool reads its arguments as its own type.</li>
@@ -855,7 +875,7 @@
   <table>
     <thead><tr><th>Group</th><th>Checks</th><th>Section</th></tr></thead>
     <tbody>
-      <tr><td><strong>Revisions</strong></td><td>Each supported Revision is agreed; an unknown one falls back or is refused as specified; discovery answers.</td><td>§5.1</td></tr>
+      <tr><td><strong>Revisions</strong></td><td>Each supported Revision is agreed; an unknown one falls back or is refused as specified; discovery answers; a stateless request that does not carry the client's capabilities is refused; an opening exchange that names the stateless Revision is not agreed to, which is a warning since the Revision leaves the answer to the Server.</td><td>§5.1</td></tr>
       <tr><td><strong>Faults</strong></td><td>Garbage, a batch, an oversize line, an unknown method and a notification each get the specified answer, and the Session survives all of them.</td><td>§5.3</td></tr>
       <tr><td><strong>Liveness</strong></td><td><code>ping</code> is answered while a slow call runs; a cancelled call sends no reply; closing input ends the process within a bound.</td><td>§5.4</td></tr>
       <tr><td><strong>Catalogue</strong></td><td>Every Tool has a title, a description, all four Hints, a prefixed name and a Schema in the accepted form; capabilities match what is served.</td><td>§6</td></tr>
@@ -1049,7 +1069,7 @@
   <table>
     <thead><tr><th>Milestone</th><th>Contents</th><th>Exit criterion</th><th>Needs</th></tr></thead>
     <tbody>
-      <tr><td class="num">M0</td><td>Spikes S1–S4; the Checker's first version with the groups in §10.1; Q2–Q7 answered or narrowed; no <span class="chip chip-verify">verify</span> chip left unresolved.</td><td>Run the Checker against any existing Server and read a report.</td><td>—</td></tr>
+      <tr><td class="num">M0</td><td>Spikes S1–S4; the Checker's first version with the groups in §10.1; Q2–Q6 answered or narrowed; no <span class="chip chip-verify">verify</span> chip left unresolved.</td><td>Run the Checker against any existing Server and read a report.</td><td>—</td></tr>
       <tr><td class="num">M1</td><td><code>CallboardTools</code>; <code>CallboardMCP</code> brought to §5: five Revisions, out-of-turn <code>ping</code> and cancellation, deadlines, derived capabilities, Hints passed through.</td><td>Build the existing adopter of the protocol layer against the new version, change nothing else, and pass the Checker.</td><td>M0</td></tr>
       <tr><td class="num">M2</td><td><code>CallboardBridge</code>; the first App adopts every layer.</td><td>Install that product's release build, use it from two Hosts, update it mid-conversation, and see the conversation continue.</td><td>M1 · S1</td></tr>
       <tr><td class="num">M3</td><td>Every remaining Swift adopter, smallest first.</td><td>Search each adopter for a socket, schema or session file of its own and find none.</td><td>M2</td></tr>
@@ -1077,6 +1097,7 @@
       <tr><td class="num">D7</td><td><strong>A tool failure is a refusal Envelope; a protocol error is for protocol faults.</strong></td><td>Adopters that today return tool failures as protocol errors, or unknown tools as tool results, change on adoption (§7.2).</td></tr>
       <tr><td class="num">D8</td><td><strong>All four Hints are mandatory on every Tool.</strong></td><td>A table missing one does not build. Adopters with no Hints today must classify every Tool before adopting (§6.2).</td></tr>
     <tr><td class="num">D9</td><td><strong>The Rust kit implements the protocol itself.</strong> It is not a layer over the official SDK.</td><td>Each Revision is adopted twice, once per kit. Adopters now on the SDK replace their tool declarations when they move (Q4 decides how much they keep). The crate needs no asynchronous runtime, so a synchronous Server can adopt it unchanged (§9.1). Reopened only if S2 shows the upkeep is not worth it.</td></tr>
+    <tr><td class="num">D10</td><td><strong>Hand-over belongs to a product's updater; the kit offers only a hook.</strong> Asked on 2026-12-26 whether hand-over should live in the kit or stay with each product's updater behind a kit hook, the maintainer answered: "the hook".</td><td>The kit holds requests, says when the moment is quiet, gives and reads the state, and sends the notice afterwards (§8.5). It never learns of updates, of versions on disk or of re-execution, so it depends on no updater and each product keeps its own. The gap between taking the state and the old process ending is the updater's to keep short. This was the last question about where hand-over sits.</td></tr>
     </tbody>
   </table>
   </div>
@@ -1091,7 +1112,6 @@
       <tr><td class="num">Q4</td><td>In Rust, are Schemas derived from argument types, written with the builder, or either?</td><td>Derivation is least work for adopters that already have typed arguments; the builder guarantees the subset in §6.3. "Either" needs the derived output held to the subset.</td><td>S2.</td></tr>
       <tr><td class="num">Q5</td><td>Do calls run in turn or together by default?</td><td>In turn is simplest for an Engine with shared state; together is what a Host with parallel tool calls expects. A wrong default is a hang or a race in a product.</td><td>S3, then M1.</td></tr>
       <tr><td class="num">Q6</td><td>Should a batch be served under the one Revision that defined batches?</td><td>Refusing is a known deviation from that Revision; serving it is code no observed Host exercises.</td><td>S4.</td></tr>
-      <tr><td class="num">Q7</td><td>Where does hand-over live: in the kit, or in whatever updates a product, with the kit offering only the hook?</td><td>It needs both the Session (the kit's) and knowledge that a new build is present (the updater's). The seam decides which depends on which.</td><td>S1.</td></tr>
       <tr><td class="num">Q8</td><td>Must a Server whose tool names are already published take the prefix?</td><td>Yes: one rule, and names that cannot collide in any Host. No: its guide, its command line and its users' habits name the tools as they are, and Hosts already set each Server's tools apart. The crate lets such a product keep its names.</td><td>Before the second Rust adopter moves</td></tr>
       <tr><td class="num">Q9</td><td>Is a failure in a product's own fields a way in for existing products, or part of the contract for good?</td><td>A way in: every refusal ends up as Code, sentence and hint, which is what a model can act on without knowing the product. For good: a checker's list of diagnostics does not fit three fields, and forcing it to loses the product's best output.</td><td>M1</td></tr>
     </tbody>
@@ -1119,12 +1139,12 @@
   <table>
     <thead><tr><th>Need</th><th>Candidate</th><th>Status</th><th>Notes for an evaluator</th></tr></thead>
     <tbody>
-      <tr><td><strong>Protocol layer, Swift</strong></td><td>The kit's existing module</td><td><span class="ok">ships</span></td><td>In service with three sessioned Revisions and, since 0.6, the stateless one with its listening request. §5 still asks of it the newest sessioned Revision, out-of-turn handling and deadlines.</td></tr>
+      <tr><td><strong>Protocol layer, Swift</strong></td><td>The kit's existing module</td><td><span class="ok">ships</span></td><td>In service with the four sessioned Revisions and the stateless one with its listening request; since 0.7 it answers <code>ping</code> while a call runs. §5.4 still asks of it calls that run together, and a deadline for an Engine that is not a tool table.</td></tr>
       <tr><td><strong>Stateless Revision</strong></td><td>Both kits' protocol layers</td><td><span class="warn">spike</span></td><td>Written against the published Revision and checked by the Checker; few Hosts exercise it (S4).</td></tr>
       <tr><td><strong>Tool layer, Swift</strong></td><td>Code in three adopters, near-identical</td><td><span class="ok">ships</span></td><td>Moved, with the product's error type replaced by the kit's.</td></tr>
       <tr><td><strong>Peer check by signing requirement</strong></td><td>The platform's code-signing services</td><td><span class="ok">ships</span></td><td>In use in adopters, including the allowance for earlier helpers.</td></tr>
       <tr><td><strong>Bridge relay with reconnect</strong></td><td>Code in adopters, three variants</td><td><span class="warn">spike</span></td><td>The variants differ in ordering and patience; S1 picks one and makes it general.</td></tr>
-      <tr><td><strong>Hand-over in place</strong></td><td>An existing update library's hand-over module</td><td><span class="ok">ships</span></td><td>Already shared by adopters; Q7 is only where the seam sits.</td></tr>
+      <tr><td><strong>Hand-over in place</strong></td><td>An existing update library's hand-over module</td><td><span class="ok">ships</span></td><td>Already shared by adopters; D10 puts the seam at the kit's hook (§8.5).</td></tr>
       <tr><td><strong>Protocol and tool layers, Rust</strong></td><td>—</td><td>build</td><td>One adopter has a small own implementation to start from; two use the official SDK.</td></tr>
       <tr><td><strong>JSON in Rust</strong></td><td>A widely used JSON library</td><td><span class="ok">ships</span></td><td>Already a dependency of two adopters. Licence to be read at M4.</td></tr>
       <tr><td><strong>Path confinement</strong></td><td>Code in two adopters</td><td><span class="ok">ships</span></td><td>Both resolve links and refuse parent components; neither applies it by declaration yet.</td></tr>
@@ -1268,10 +1288,11 @@ server.serve_stdio()                                   <i>// returns when input 
     <tbody>
       <tr><td class="num">−32700</td><td>A line that is not JSON, or is over the size limit.</td></tr>
       <tr><td class="num">−32600</td><td>JSON that is not a request, including a batch.</td></tr>
-      <tr><td class="num">−32601</td><td>An unknown method.</td></tr>
-      <tr><td class="num">−32602</td><td>An unknown tool, resource or prompt; a missing required parameter of the method itself.</td></tr>
+      <tr><td class="num">−32601</td><td>An unknown method, <code>initialize</code> under the stateless Revision included.</td></tr>
+      <tr><td class="num">−32602</td><td>An unknown tool, resource or prompt; a missing required parameter of the method itself; a stateless request without the client's capabilities.</td></tr>
       <tr><td class="num">−32603</td><td>A fault inside the kit.</td></tr>
       <tr><td class="num">−32022</td><td>A stateless request naming a Revision the kit does not speak.</td></tr>
+      <tr><td class="num">−32000</td><td>A request that reaches a Server already holding all it may while its product hands over (§8.5).</td></tr>
     </tbody>
   </table>
   </div>
@@ -1283,6 +1304,7 @@ server.serve_stdio()                                   <i>// returns when input 
   <table>
     <thead><tr><th>Version</th><th>What moved</th><th>Why</th></tr></thead>
     <tbody>
+      <tr><td class="num">0.7</td><td><strong>The gaps 0.6 listed are closed, and hand-over is decided.</strong> §5.1: a stateless request without the client's capabilities is refused with −32602 in both kits, and an <code>initialize</code> naming the stateless Revision with −32601, which is said to be the kit's choice; the Swift layer agrees the newest sessioned Revision, so both kits speak the same four. §5.2: a change nobody was listening for is told to nobody later in either kit, where the Swift layer used to keep it; the tool list can be agreed on a listening request, by a Server that hands over. §5.4: the Swift loop answers <code>ping</code> while a call runs. §8.5 moves from proposed to decided and says what the hook is and is not; Q7 closes as D10, on the maintainer's answer of 2026-12-26. §8.7 and §9.5 say what each has of it. §10.1 and Appendix B gain the two refusals and −32000. The masthead date was three days behind the footer and now agrees with it. Why: the maintainer's standing instruction of 2026-12-26 not to stop until the defects are fixed and the libraries built.</td></tr>
       <tr><td class="num">0.6</td><td><strong>The stateless Revision in both kits, its listening request, and the product's probes.</strong> §5.1: the Swift protocol layer answers statelessly as the crate does, and the two things neither kit yet does there are said. §5.2 gains <code>subscriptions/listen</code>, served by both kits, and corrects the rows beside it. §9.5: the crate announces a changed resource to a Host that is listening, and still serves no session's subscriptions. §10.1 gains the Subscriptions group; §10.2 says what a file of probes is; §10.4 loses its first bullet, the probes now being read, and gains three smaller ones. §13.1 and §16.2 no longer call the stateless Revision adopters' code.</td><td>The maintainer's standing instruction of 2026-12-26 not to stop until the defects are fixed and the libraries built. The listening request was built only after its pages were read (brainstorm §6), and only as far as they settle it: what a Server sends when it ends a subscription itself is said two ways there, so neither kit ever ends one. Claude chose to make a file of probes strict about keys it does not know, because a probe that silently expects nothing is worse than no probe.</td></tr>
       <tr><td class="num">0.5</td><td><strong>Three gaps of the first versions closed.</strong> §6.6: the Swift tool table keeps the in-turn rule of §5.4 and refuses with <code>E_BUSY</code>. §8.7: the socket server asks the Peer policy before it reads a byte, and a Bridge answers an unreadable line itself when no App can. §10.4: the Checker asks for every sessioned Revision and an unknown one, and sends a line far longer than a message.</td><td>The maintainer's standing instruction of 2026-12-26 not to stop until the defects are fixed and the libraries built. Claude chose these three because each was listed as lacking and none waits on an open question. Run against a Server on neither kit, the new Revision check found it echoing a Revision it does not speak.</td></tr>
       <tr><td class="num">0.4</td><td><strong>The libraries exist, and the stateless Revision was read again.</strong> §4.1: the Swift tool and bridge modules and the Checker move from new to first version, each with a subsection saying what it lacks (§6.6, §8.7, §10.4, all new). §5.1 states what a stateless result carries; §5.2 corrects <code>ping</code> and subscriptions, which the stateless Revision removed. §9.5: the crate now serves resources and prompts and can publish a Schema a product already has.</td><td>The maintainer, 2026-12-26: "let's fix all the defects, then build all the libraries we will need." Reading the published Revision for the Checker showed that the document had <code>ping</code> answered in both modes; it was removed there. Claude chose to keep answering it in the sessioned Revisions and to make a stateless answer a warning in the Checker, not a failure, because a Server that still answers harms no Host.</td></tr>
@@ -1298,7 +1320,7 @@ server.serve_stdio()                                   <i>// returns when input 
 </div>
 
 <footer class="doc">
-  Callboard · product specification · v0.6 skeleton · 2026-12-26. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
+  Callboard · product specification · v0.7 skeleton · 2026-12-26. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
 </footer>
 
 <script>
