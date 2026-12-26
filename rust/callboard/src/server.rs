@@ -1214,11 +1214,21 @@ impl Server {
             });
             text = serde_json::to_string_pretty(&envelope).unwrap_or_default();
         }
-        let result = json!({
-            "content": [{ "type": "text", "text": text }],
-            "structuredContent": envelope,
-            "isError": is_error,
-        });
+        // Structured content came with revision 2025-06-18: a session that
+        // agreed an earlier one is sent the text alone. Outside a session the
+        // newest revision answers, and it has the field.
+        let structured = stateless
+            || self.hand_over.state.lock().is_ok_and(|state| {
+                state
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| session.revision.as_str() >= "2025-06-18")
+            });
+        let mut result = json!({ "content": [{ "type": "text", "text": text }] });
+        if structured {
+            result["structuredContent"] = envelope;
+        }
+        result["isError"] = json!(is_error);
         if stateless {
             self.complete(result, None)
         } else {

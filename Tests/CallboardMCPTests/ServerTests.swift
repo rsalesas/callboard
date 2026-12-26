@@ -254,6 +254,58 @@ struct ContractTests {
         #expect(tool["annotations"]?["destructiveHint"] == false)
     }
 
+    @Test("the envelope is sent as structured content as well as text, on the revisions that have the field")
+    func structuredContent() async throws {
+        for (revision, has) in [("2025-11-25", true), ("2025-06-18", true), ("2025-03-26", false), ("2024-11-05", false)] {
+            let engine = FakeEngine()
+            await engine.answer("look", with: ["ok": true, "zeta": 1, "alpha": ["b": 2]])
+            await engine.answer("place", with: ["ok": false, "code": "E_NOT_TODAY", "error": "Not today.", "hint": ""])
+            let server = MCPServer(engine: engine)
+            _ = await server.handle(line: request(1, "initialize", ["protocolVersion": .string(revision)]))
+            for (id, name, failed) in [(2, "look", false), (3, "place", true)] {
+                let reply = try #require(await server.handle(line: request(id, "tools/call", ["name": .string(name)])))
+                let result = try #require(reply["result"])
+                #expect(result["isError"] == .bool(failed), "\(revision)")
+                let text = try JSON.parse(try #require(result["content"]?[0]?["text"]?.stringValue))
+                #expect(text["ok"] == .bool(!failed))
+                #expect((result["structuredContent"] != nil) == has, "\(revision)")
+                if has {
+                    // The same value, keys in the order the engine wrote them.
+                    #expect(result["structuredContent"] == text)
+                    #expect(result["structuredContent"]?.objectValue?.keys == text.objectValue?.keys)
+                    #expect(result.objectValue?.keys == ["content", "structuredContent", "isError"])
+                }
+            }
+        }
+    }
+
+    @Test("outside a session, statelessly, and when the engine is gone, the result is structured too; an image is not in it twice")
+    func structuredContentElsewhere() async throws {
+        let engine = FakeEngine()
+        await engine.answer("look", with: ["ok": true, "data": ["data": "QUJD", "mimeType": "image/png", "bytes": 3]])
+        let server = MCPServer(engine: engine)
+        // No handshake: answered under the newest revision.
+        let early = try #require(await server.handle(line: request(1, "tools/call", ["name": "look"]))?["result"])
+        #expect(early["structuredContent"]?["data"]?["data"] == "<3 bytes, returned as an image>")
+        #expect(early["content"]?[1]?["type"] == "image")
+        #expect(try JSON.parse(try #require(early["content"]?[0]?["text"]?.stringValue)) == early["structuredContent"])
+
+        let meta: JSON = ["io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                          "io.modelcontextprotocol/clientCapabilities": [:]]
+        let stateless = try #require(await server.handle(line:
+            request(2, "tools/call", ["_meta": meta, "name": "look"]))?["result"])
+        #expect(stateless["structuredContent"]?["ok"] == true)
+        #expect(stateless["resultType"] == "complete")
+
+        // An engine that does not answer: no answer at all is still an
+        // Envelope, in both places.
+        let absent = MCPServer(engine: FakeEngine(ready: false))
+        let gone = try #require(await absent.handle(line: request(3, "tools/call", ["name": "export"]))?["result"])
+        #expect(gone["isError"] == true)
+        #expect(gone["structuredContent"]?["ok"] == false)
+        #expect(gone["structuredContent"]?["code"] == .string(EngineError.gone))
+    }
+
     @Test("each sessioned revision is agreed when asked for, and an unknown one gets the newest")
     func revisions() async throws {
         for revision in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {

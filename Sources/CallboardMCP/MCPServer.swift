@@ -411,20 +411,27 @@ public actor MCPServer {
             // not a JSON-RPC error. The envelope goes through as it came —
             // the MCP layer "never rewrites them" (PD1) — and `isError` is
             // read off it rather than decided here.
-            return reply(id: id, result: content(pretty(strippingImage(envelope)),
+            let said = strippingImage(envelope)
+            return reply(id: id, result: content(pretty(said), structured: said,
                                                  isError: envelope["ok"]?.boolValue == false,
                                                  image: imageIn(envelope)))
         } catch let error as EngineError {
             // No answer at all is still reported the way a refusal is, so
             // the model reads a code and a hint instead of a transport
             // error it can do nothing with.
-            return reply(id: id, result: content(pretty(error.envelope), isError: true))
+            return reply(id: id, result: content(pretty(error.envelope), structured: error.envelope, isError: true))
         } catch {
             return reply(id: id, result: content("\(error)", isError: true))
         }
     }
 
-    private func content(_ text: String, isError: Bool, image: (data: String, mimeType: String)? = nil) -> JSON {
+    /// The Envelope is sent twice on purpose (SPEC §7.1): as text and as
+    /// structured content, because hosts differ in which they pass to the
+    /// model. The two say the same thing: the structured copy is the value
+    /// the text prints. Structured content came with revision 2025-06-18, so
+    /// a session that agreed an earlier one is sent the text alone.
+    private func content(_ text: String, structured: JSON? = nil, isError: Bool,
+                         image: (data: String, mimeType: String)? = nil) -> JSON {
         var blocks: [JSON] = [["type": "text", "text": .string(text)]]
         // PD1: "`look` additionally returns a JPEG the helper wraps as an
         // image content block." The wrapping is the server's now, and it
@@ -434,7 +441,20 @@ public actor MCPServer {
         if let image {
             blocks.append(["type": "image", "data": .string(image.data), "mimeType": .string(image.mimeType)])
         }
-        return ["content": .array(blocks), "isError": .bool(isError)]
+        var result = JSONObject([("content", .array(blocks))])
+        if let structured, structured.objectValue != nil, hasStructuredContent {
+            result["structuredContent"] = structured
+        }
+        result["isError"] = .bool(isError)
+        return .object(result)
+    }
+
+    /// Whether the revision this host speaks has structured content: every
+    /// one but the two sessioned revisions before 2025-06-18. A request
+    /// outside a session is answered under the newest, which has it.
+    private var hasStructuredContent: Bool {
+        guard initialised, let agreed else { return true }
+        return agreed >= "2025-06-18"
     }
 
     /// An envelope's `data` carrying base64 image bytes, if it has one.

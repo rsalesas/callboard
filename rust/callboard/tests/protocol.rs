@@ -819,3 +819,34 @@ fn the_stateless_revision_has_no_opening_exchange_to_answer() {
     );
     assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
 }
+
+#[test]
+fn structured_content_is_sent_on_the_revisions_that_have_it_and_on_no_other() {
+    for (revision, has) in [
+        ("2025-11-25", true),
+        ("2025-06-18", true),
+        ("2025-03-26", false),
+        ("2024-11-05", false),
+    ] {
+        let server = example();
+        ask(
+            &server,
+            &request(1, "initialize", json!({ "protocolVersion": revision })),
+        );
+        for (id, arguments, failed) in [
+            (2, json!({ "text": "hi" }), false),
+            (3, json!({ "texte": "hi" }), true),
+        ] {
+            let reply = ask(&server, &call(id, "example_echo", arguments));
+            let result = &reply["result"];
+            assert_eq!(result["isError"], failed, "{revision}");
+            assert_eq!(result.get("structuredContent").is_some(), has, "{revision}");
+            // The text is the Envelope either way.
+            let text = parse(result["content"][0]["text"].as_str().unwrap());
+            assert_eq!(text["ok"], !failed, "{revision}");
+            if has {
+                assert_eq!(result["structuredContent"], text, "{revision}");
+            }
+        }
+    }
+}
