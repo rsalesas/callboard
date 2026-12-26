@@ -172,7 +172,7 @@
       between the process a host launches and that app.
     </p>
     <dl class="meta-row">
-      <div><dt>Version</dt><dd>0.5 — skeleton</dd></div>
+      <div><dt>Version</dt><dd>0.6 — skeleton</dd></div>
       <div><dt>Date</dt><dd>2026-12-23</dd></div>
       <div><dt>Status</dt><dd>Draft for design conversation</dd></div>
       <div><dt>Repo</dt><dd>callboard</dd></div>
@@ -478,6 +478,8 @@
     <li><strong>Mode is read from the request.</strong> A request carrying the stateless metadata is handled statelessly; anything else is handled under the Session. A Host never has to be told which the Server prefers.</li>
     <li><strong>Discovery is always answered.</strong> <code>server/discover</code> returns the supported Revisions, the capabilities and the instructions, in either mode.</li>
     <li><strong>A stateless result says what it is and how long it may be kept.</strong> Every result is marked complete and names the Server. Discovery, the listings and a resource read also carry a lifetime and a scope: five minutes for a listing that only changes with the build, none for a resource listing or a read, and always private. A tool call and a prompt carry neither.</li>
+    <li><strong>Both kits answer statelessly.</strong> The Swift protocol layer and the crate apply the three rules above alike, and the Checker holds both to them. The Swift layer does not yet agree the newest sessioned Revision: asked for it, it answers with the one before.</li>
+    <li><strong>A stateless request is held to its Revision only.</strong> The Revision also requires the client's capabilities in every request's metadata and refuses one without them as invalid parameters. Neither kit checks for them yet; a request that names only its Revision is served.</li>
     <li><strong>Use before <code>initialize</code> is tolerated.</strong> A sessioned request that arrives before the opening exchange is answered under the newest sessioned Revision. Hosts differ on ordering, and refusing costs a person a working tool. <span class="chip chip-verify">verify</span> S4 confirms no Host depends on a refusal.</li>
   </ul>
 
@@ -492,15 +494,16 @@
       <tr><td><code>tools/list</code></td><td>The Tools, each with title, description, input Schema and Hints.</td><td>Catalogue</td></tr>
       <tr><td><code>tools/call</code></td><td>Validates the arguments against the Schema (P4), runs the Tool, returns the Envelope as §7.</td><td>Engine</td></tr>
       <tr><td><code>resources/list</code> · <code>templates/list</code> · <code>read</code></td><td>Published and read when the Catalogue declares resources; otherwise the capability is not advertised.</td><td>Engine</td></tr>
-      <tr><td><code>resources/subscribe</code> · <code>unsubscribe</code></td><td>Change notices, without duplicates, sent between calls. Sessioned Revisions only: the stateless Revision replaced them with a listening request, which neither kit serves yet.</td><td>Engine</td></tr>
+      <tr><td><code>resources/subscribe</code> · <code>unsubscribe</code></td><td>Change notices, without duplicates, sent between calls. Sessioned Revisions only, and in the Swift kit only: the stateless Revision replaced them with the listening request below, and the crate serves that alone (§9.5).</td><td>Engine</td></tr>
+      <tr><td><code>subscriptions/listen</code></td><td>The stateless Revision's one long-lived request. It is acknowledged with a notice and not answered; the notice carries the request's identifier, which is the subscription's from then on, and is the first thing said of it. The acknowledgement names only what will be sent: changes to the resources asked about, and never a changed list, since what a Server offers is fixed when it starts. A changed resource is announced once on each subscription that named it, under that subscription's identifier. Cancelling the request ends the subscription without a reply, and so does the Host going. A Server never ends one itself.</td><td>Engine</td></tr>
       <tr><td><code>prompts/list</code> · <code>get</code></td><td>As resources: advertised only when declared.</td><td>Engine</td></tr>
-      <tr><td><code>notifications/cancelled</code></td><td>Stops the named call (§5.4). No reply is sent for a cancelled call.</td><td>The layer itself</td></tr>
+      <tr><td><code>notifications/cancelled</code></td><td>Stops the named call (§5.4), or ends the subscription the named listening request opened. No reply is sent for either.</td><td>The layer itself</td></tr>
       <tr><td><code>notifications/tools/list_changed</code></td><td>Sent when the Fingerprint a Host listed is no longer the one served (§8.4).</td><td>The layer itself</td></tr>
     </tbody>
   </table>
   </div>
   <ul>
-    <li><strong>Capabilities are derived, never declared by hand.</strong> A capability is advertised when, and only when, the Catalogue has something behind it. A Server cannot claim logging, prompts or resources it does not serve.</li>
+    <li><strong>Capabilities are derived, never declared by hand.</strong> A capability is advertised when, and only when, the Catalogue has something behind it. A Server cannot claim logging, prompts or resources it does not serve. In the crate that reaches subscriptions: a Server says it announces changed resources only when the product has taken the means to announce them, and only to a Host asking statelessly, since a session there has no way to subscribe.</li>
     <li><strong>Product methods are namespaced.</strong> A product may add methods under its own command name for its own command-line use; a Host's Connection is refused them.</li>
   </ul>
 
@@ -830,7 +833,8 @@
   <p>The crate implements §5.1–§5.5, §6, §7.1–§7.3 and §9.3, including resources and prompts, and is tested against
   them. It is not yet what §9 describes in full:</p>
   <ul>
-    <li><strong>Subscriptions</strong> are not served in either mode: a resource is listed and read, and a Host is not told when it changes.</li>
+    <li><strong>A session's subscriptions</strong> are not served: a Host is told of a changed resource on the stateless Revision's listening request (§5.2) and in no other way. <code>resources/subscribe</code> is refused as an unknown method, and a session is told there are no subscriptions.</li>
+    <li><strong>A change nobody is listening for is not kept.</strong> A product announces a change as it happens; a Host that begins listening afterwards is not told of it.</li>
     <li><strong>String patterns</strong> are not in its Schema, because matching them would add a dependency (P8).</li>
     <li><strong>Signals</strong> are left to the platform's default; the shutdown hook in §9.4 is not there.</li>
     <li><strong>Derived schemas</strong> wait on Q4. Meanwhile a product may publish a Schema it already has, as it stands; the kit then checks only that required arguments are present and no undeclared one is, and the rest is checked when the tool reads its arguments as its own type.</li>
@@ -856,6 +860,7 @@
       <tr><td><strong>Liveness</strong></td><td><code>ping</code> is answered while a slow call runs; a cancelled call sends no reply; closing input ends the process within a bound.</td><td>§5.4</td></tr>
       <tr><td><strong>Catalogue</strong></td><td>Every Tool has a title, a description, all four Hints, a prefixed name and a Schema in the accepted form; capabilities match what is served.</td><td>§6</td></tr>
       <tr><td><strong>Results</strong></td><td>An unknown tool is a protocol error; a call with a misspelt argument is a refusal Envelope; refusals carry a Code, a sentence and the error mark; structured content and text agree.</td><td>§7</td></tr>
+      <tr><td><strong>Subscriptions</strong></td><td>A listening request is acknowledged before anything else is said of it, under its own identifier; the acknowledgement agrees to no more than was asked; once cancelled, nothing more is said of it and the next request is answered.</td><td>§5.2</td></tr>
       <tr><td><strong>Streams</strong></td><td>Nothing but protocol appears on standard output from launch to exit.</td><td>P7</td></tr>
     </tbody>
   </table>
@@ -869,21 +874,37 @@
     <li><strong>Escape probes.</strong> For a Tool taking a path, an absolute path, a parent path and a link out of the root, each of which must be refused.</li>
     <li><strong>A slow call.</strong> One Tool and arguments that take long enough for the liveness checks to mean something.</li>
   </ul>
+  <div class="block">
+    <h4>The file <span class="chip chip-proposed">proposed</span></h4>
+    <dl>
+      <dt>Form</dt><dd>One JSON file, named to the Checker when it is run: a list of probes and, apart from them, the slow call.</dd>
+      <dt>A probe</dt><dd>A name, one request, and what its reply must be. The request is a tool call unless it says otherwise, and its parameters are sent as written.</dd>
+      <dt>What a reply must be</dt><dd>A protocol error with a given number; or a result holding at least what is written, to any depth, with whatever else the Server adds left unexamined; or a result whose text contains a given phrase. A probe that fails is reported by what differed and where.</dd>
+      <dt>Order</dt><dd>Probes run as written, in one Session. A read-only probe is therefore three: read the state, make the call that must not change it, read the state again and expect the same.</dd>
+      <dt>The Envelope</dt><dd>Every probe that calls a Tool also has its result held to §7.1: it says whether it is an error, its text and its structured content agree, and a refusal carries a Code and a sentence.</dd>
+      <dt>The slow call</dt><dd>While it runs, <code>ping</code> must be answered; once it is cancelled, it must never be answered and the next request must be.</dd>
+      <dt>A file that is wrong</dt><dd>A key the Checker does not know, a probe that expects nothing, or a name used twice is refused before any Server is started, so a probe cannot pass by being misspelt.</dd>
+    </dl>
+  </div>
 
   <h3><span class="n">10.3</span>How it is used <span class="chip chip-proposed">proposed</span></h3>
   <ul>
-    <li><strong>One command, one exit code.</strong> <code>callboard-check -- &lt;server command&gt;</code> prints one line per check and exits non-zero if any failed.</li>
+    <li><strong>One command, one exit code.</strong> <code>callboard-check -- &lt;server command&gt;</code> prints one line per check and exits non-zero if any failed. Given a product's file of probes, it runs them with the rest, one line each.</li>
     <li><strong>In every adopter's tests.</strong> A product's continuous integration runs the Checker against the binary it is about to ship.</li>
     <li><strong>A report before adoption.</strong> Run against a Server not yet on the kit, the Checker's output is the list of what adoption will change (S3).</li>
   </ul>
   <p>Which language the Checker is written in, and so which toolchain an adopter needs to run it, is <span class="chip chip-open">open</span> Q3.</p>
 
   <h3><span class="n">10.4</span>What the first version does not yet check <span class="chip chip-proposed">proposed</span></h3>
-  <p>The Checker starts a Server from its command line and runs the Revisions, Faults, Catalogue and Streams groups,
-  the unknown-tool check, and exit on closed input. A breach of the protocol fails the run; a departure from this
-  document alone is a warning, and fails it only when asked. It never calls a Tool that exists.</p>
+  <p>The Checker starts a Server from its command line and runs the Revisions, Faults, Catalogue, Subscriptions and
+  Streams groups, the unknown-tool check, and exit on closed input. Given a product's probes (§10.2) it also makes the
+  calls they name, which is the rest of the Results and Liveness groups. A breach of the protocol fails the run; a
+  departure from this document alone is a warning, and fails it only when asked. On its own account it never calls a
+  Tool that exists.</p>
   <ul>
-    <li><strong>Product probes (§10.2)</strong> are not read, so nothing that needs a real call is checked: a misspelt argument, the agreement of text and structured content, <code>ping</code> during a slow call, a cancelled call.</li>
+    <li><strong>Results and Liveness need the product's file.</strong> Without one, a misspelt argument, the agreement of text and structured content, <code>ping</code> during a slow call and a cancelled call go unchecked, because each takes a real call.</li>
+    <li><strong>A probe cannot set a scene.</strong> A link that points out of the root, or state for a read-only probe to observe, is prepared by the product's own test before the Checker runs.</li>
+    <li><strong>An announced change is not checked.</strong> The Subscriptions group asks about a resource that does not exist, so it sees the acknowledgement and the silence after cancelling, and never a change arriving.</li>
     <li><strong>The transcripts in <code>fixtures/</code></strong> are not replayed.</li>
   </ul>
 </section>
@@ -959,7 +980,7 @@
       <tr><td>Swift bridge layer</td><td><span class="ok">yes</span></td><td><span class="no">no</span></td><td><span class="no">no</span></td><td>High on macOS: it exists in adopters. The peer check uses the platform's code-signing services and has no equivalent elsewhere.</td></tr>
       <tr><td>Rust kit</td><td><span class="ok">yes</span></td><td><span class="warn">to verify</span></td><td><span class="warn">to verify</span></td><td>Medium: nothing in the design is platform-specific except link resolution in confinement and signal handling.</td></tr>
       <tr><td>Checker</td><td><span class="ok">yes</span></td><td><span class="warn">to verify</span></td><td><span class="warn">to verify</span></td><td>Medium: it only spawns a process and reads lines.</td></tr>
-      <tr><td>Stateless Revision against real Hosts</td><td><span class="warn">to verify</span></td><td>—</td><td>—</td><td>Low: implemented in two adopters, exercised by few Hosts. S4.</td></tr>
+      <tr><td>Stateless Revision against real Hosts</td><td><span class="warn">to verify</span></td><td>—</td><td>—</td><td>Low: served by both kits and held to the Checker, exercised by few Hosts. S4.</td></tr>
     </tbody>
   </table>
   </div>
@@ -1098,8 +1119,8 @@
   <table>
     <thead><tr><th>Need</th><th>Candidate</th><th>Status</th><th>Notes for an evaluator</th></tr></thead>
     <tbody>
-      <tr><td><strong>Protocol layer, Swift</strong></td><td>The kit's existing module</td><td><span class="ok">ships</span></td><td>In service with three Revisions; §5 adds two more, out-of-turn handling and deadlines.</td></tr>
-      <tr><td><strong>Stateless Revision</strong></td><td>Code in two adopters</td><td><span class="warn">spike</span></td><td>Written against the published Revision; few Hosts exercise it (S4).</td></tr>
+      <tr><td><strong>Protocol layer, Swift</strong></td><td>The kit's existing module</td><td><span class="ok">ships</span></td><td>In service with three sessioned Revisions and, since 0.6, the stateless one with its listening request. §5 still asks of it the newest sessioned Revision, out-of-turn handling and deadlines.</td></tr>
+      <tr><td><strong>Stateless Revision</strong></td><td>Both kits' protocol layers</td><td><span class="warn">spike</span></td><td>Written against the published Revision and checked by the Checker; few Hosts exercise it (S4).</td></tr>
       <tr><td><strong>Tool layer, Swift</strong></td><td>Code in three adopters, near-identical</td><td><span class="ok">ships</span></td><td>Moved, with the product's error type replaced by the kit's.</td></tr>
       <tr><td><strong>Peer check by signing requirement</strong></td><td>The platform's code-signing services</td><td><span class="ok">ships</span></td><td>In use in adopters, including the allowance for earlier helpers.</td></tr>
       <tr><td><strong>Bridge relay with reconnect</strong></td><td>Code in adopters, three variants</td><td><span class="warn">spike</span></td><td>The variants differ in ordering and patience; S1 picks one and makes it general.</td></tr>
@@ -1262,6 +1283,7 @@ server.serve_stdio()                                   <i>// returns when input 
   <table>
     <thead><tr><th>Version</th><th>What moved</th><th>Why</th></tr></thead>
     <tbody>
+      <tr><td class="num">0.6</td><td><strong>The stateless Revision in both kits, its listening request, and the product's probes.</strong> §5.1: the Swift protocol layer answers statelessly as the crate does, and the two things neither kit yet does there are said. §5.2 gains <code>subscriptions/listen</code>, served by both kits, and corrects the rows beside it. §9.5: the crate announces a changed resource to a Host that is listening, and still serves no session's subscriptions. §10.1 gains the Subscriptions group; §10.2 says what a file of probes is; §10.4 loses its first bullet, the probes now being read, and gains three smaller ones. §13.1 and §16.2 no longer call the stateless Revision adopters' code.</td><td>The maintainer's standing instruction of 2026-12-26 not to stop until the defects are fixed and the libraries built. The listening request was built only after its pages were read (brainstorm §6), and only as far as they settle it: what a Server sends when it ends a subscription itself is said two ways there, so neither kit ever ends one. Claude chose to make a file of probes strict about keys it does not know, because a probe that silently expects nothing is worse than no probe.</td></tr>
       <tr><td class="num">0.5</td><td><strong>Three gaps of the first versions closed.</strong> §6.6: the Swift tool table keeps the in-turn rule of §5.4 and refuses with <code>E_BUSY</code>. §8.7: the socket server asks the Peer policy before it reads a byte, and a Bridge answers an unreadable line itself when no App can. §10.4: the Checker asks for every sessioned Revision and an unknown one, and sends a line far longer than a message.</td><td>The maintainer's standing instruction of 2026-12-26 not to stop until the defects are fixed and the libraries built. Claude chose these three because each was listed as lacking and none waits on an open question. Run against a Server on neither kit, the new Revision check found it echoing a Revision it does not speak.</td></tr>
       <tr><td class="num">0.4</td><td><strong>The libraries exist, and the stateless Revision was read again.</strong> §4.1: the Swift tool and bridge modules and the Checker move from new to first version, each with a subsection saying what it lacks (§6.6, §8.7, §10.4, all new). §5.1 states what a stateless result carries; §5.2 corrects <code>ping</code> and subscriptions, which the stateless Revision removed. §9.5: the crate now serves resources and prompts and can publish a Schema a product already has.</td><td>The maintainer, 2026-12-26: "let's fix all the defects, then build all the libraries we will need." Reading the published Revision for the Checker showed that the document had <code>ping</code> answered in both modes; it was removed there. Claude chose to keep answering it in the sessioned Revisions and to make a stateless answer a warning in the Checker, not a failure, because a Server that still answers harms no Host.</td></tr>
       <tr><td class="num">0.3</td><td><strong>What moving the first Server showed.</strong> §5.4 gains a rule for a tool that does not stop, and Appendix B the Code <code>E_BUSY</code>. §6.1 lets a product with published names keep them (Q8, new). §6.3 gains the structure shape. §7.1 lets a tool answer in its own fields and give its own text (Q9, new). §9.5 notes repeated keys. S2 is marked partly met, and Q2 as pressing.</td><td>The maintainer, 2026-12-23, chose to move the smallest hand-written Server first. Each change is something that Server needed and the 0.2 text did not allow; the reasoning for each is in the brainstorm's log. The §5.4 rule is Claude's judgement: without it, a timed-out tool and the next one ran at once over the same state, which that Server had never had to consider.</td></tr>
@@ -1276,7 +1298,7 @@ server.serve_stdio()                                   <i>// returns when input 
 </div>
 
 <footer class="doc">
-  Callboard · product specification · v0.5 skeleton · 2026-12-26. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
+  Callboard · product specification · v0.6 skeleton · 2026-12-26. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
 </footer>
 
 <script>
