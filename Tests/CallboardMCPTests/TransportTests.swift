@@ -149,6 +149,51 @@ struct OutOfTurnTests {
         #expect(replies[1]["result"]?["tools"]?.arrayValue != nil)
     }
 
+    /// A server holding the given lines, and what it leaves.
+    private func left(_ lines: [String]) async throws -> HandOver {
+        let first = MCPServer(engine: FakeEngine())
+        await first.hold()
+        for line in lines { #expect(await first.handle(line: line) == nil) }
+        return try #require(await first.handOver())
+    }
+
+    @Test("a ping sent while a held call is replayed is answered before the call is")
+    func pingDuringReplay() async throws {
+        let state = try await left([wait(7, ms: 400), request(8, "tools/list")])
+        let engine = SlowEngine()
+        let session = Session()
+        let transport = session.transport()
+        let serving = Task { await transport.run(MCPServer(engine: engine, resuming: state)) }
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(request(9, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        // The ping overtook the held call; the held listing kept its place.
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [9, 7, 8])
+    }
+
+    @Test("a held call cancelled while it is replayed is stopped and not answered; one cancelled in what was held never starts")
+    func cancelledDuringReplay() async throws {
+        let cancel = { (id: Int) in
+            (["jsonrpc": "2.0", "method": "notifications/cancelled",
+              "params": ["requestId": .number(Double(id))]] as JSON).stringified()
+        }
+        let state = try await left([wait(7, ms: 30_000), wait(8, ms: 30_000), cancel(8)])
+        let engine = SlowEngine()
+        let session = Session()
+        let transport = session.transport()
+        let began = ContinuousClock.now
+        let serving = Task { await transport.run(MCPServer(engine: engine, resuming: state)) }
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(cancel(7) + "\n" + request(9, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        #expect(ContinuousClock.now - began < .seconds(5))
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [9])
+        #expect(await engine.started == 1)
+        #expect(await engine.stopped == 1)
+    }
+
     @Test("a server that stops holding answers what it held, though the host says nothing more")
     func releasedOverThePipe() async throws {
         let server = MCPServer(engine: FakeEngine())

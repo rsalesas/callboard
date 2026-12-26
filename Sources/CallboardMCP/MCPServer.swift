@@ -626,12 +626,7 @@ public actor MCPServer {
     /// nothing says nothing; the answer is whether anything is owed.
     @discardableResult
     public func resume() async -> Bool {
-        if carried {
-            carried = false
-            await announceTools()
-        }
-        let waiting = backlog
-        backlog = []
+        let waiting = await takeOver()
         for message in waiting {
             inFlight += 1
             let reply = await respond(to: message)
@@ -639,6 +634,26 @@ public actor MCPServer {
             if let reply { owed.append(reply) }
         }
         return !owed.isEmpty
+    }
+
+    /// The first half of `resume`, for a transport that answers what was
+    /// held itself, in turn and with calls beside its loop: decides the
+    /// notice, which is left with what is owed, and gives up what another
+    /// server held. Empty for a server that took nothing over.
+    public func takeOver() async -> [JSON] {
+        if carried {
+            carried = false
+            await announceTools()
+        }
+        let waiting = backlog
+        backlog = []
+        return waiting
+    }
+
+    /// What is owed at this moment, without asking the engine what changed.
+    public func owedNow() -> [JSON] {
+        defer { owed = [] }
+        return owed
     }
 
     /// The transport's way of hearing that something is owed although the
