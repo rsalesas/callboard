@@ -9,12 +9,13 @@ import CallboardJSON
 @testable import CallboardMCP
 
 private let versionKey = "io.modelcontextprotocol/protocolVersion"
+private let capabilitiesKey = "io.modelcontextprotocol/clientCapabilities"
 private let serverInfoKey = "io.modelcontextprotocol/serverInfo"
 
 /// The parameters of a stateless request: the revision in `_meta`, and
 /// whatever the method itself takes beside it.
 private func stateless(_ revision: String = "2026-07-28", extra: [(String, JSON)] = []) -> JSON {
-    .object(JSONObject([("_meta", [versionKey: .string(revision)] as JSON)] + extra))
+    .object(JSONObject([("_meta", [versionKey: .string(revision), capabilitiesKey: [:]] as JSON)] + extra))
 }
 
 @Suite("the stateless revision")
@@ -96,6 +97,31 @@ struct StatelessTests {
         }
         // A refused subscription is not a subscription.
         #expect(await server.hasSubscriptions == false)
+    }
+
+    @Test("a stateless request must say what its client can do")
+    func clientCapabilitiesRequired() async throws {
+        let server = MCPServer(engine: FakeEngine())
+        // The revision requires the client's capabilities on every request,
+        // and exempts none: not discovery, and not a listening request.
+        for method in ["tools/list", "server/discover", "subscriptions/listen"] {
+            let reply = try #require(await server.handle(line: request(1, method,
+                ["_meta": [versionKey: "2026-07-28"], "notifications": [:]])))
+            #expect(reply["error"]?["code"]?.numberValue == -32602, "\(method)")
+            #expect(reply["error"]?["message"]?.stringValue?.contains(capabilitiesKey) == true, "\(method)")
+        }
+        #expect(await server.hasSubscriptions == false)
+        // Capabilities that are not an object are not capabilities.
+        let odd = try #require(await server.handle(line: request(2, "tools/list",
+            ["_meta": [versionKey: "2026-07-28", capabilitiesKey: true]])))
+        #expect(odd["error"]?["code"]?.numberValue == -32602)
+        // A revision the kit does not speak is still what is said first.
+        let unknown = try #require(await server.handle(line: request(3, "tools/list",
+            ["_meta": [versionKey: "2031-01-01"]])))
+        #expect(unknown["error"]?["code"]?.numberValue == -32022)
+        // A session's request has no such metadata and needs none.
+        let sessioned = try #require(await server.handle(line: request(4, "tools/list")))
+        #expect(sessioned["result"]?["tools"]?.arrayValue != nil)
     }
 
     @Test("a sessioned reply is what it was: no result type, no lifetime, no name in _meta")

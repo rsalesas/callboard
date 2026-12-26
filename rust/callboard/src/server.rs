@@ -19,7 +19,9 @@ use serde_json::{Map, Value, json};
 
 use crate::confine::Roots;
 use crate::product::Product;
-use crate::protocol::{self as rpc, SERVER_INFO_KEY, SUBSCRIPTION_KEY, VERSION_KEY};
+use crate::protocol::{
+    self as rpc, CAPABILITIES_KEY, SERVER_INFO_KEY, SUBSCRIPTION_KEY, VERSION_KEY,
+};
 use crate::resource::{Prompt, Resource};
 use crate::schema::Schema;
 use crate::tool::{Args, Call, Outcome, Refusal, Reply, Tool, code};
@@ -509,6 +511,21 @@ impl Server {
                 rpc::UNSUPPORTED_REVISION,
                 "Unsupported protocol version",
                 json!({ "supported": rpc::all_revisions(), "requested": revision }),
+            ));
+        }
+        // A stateless request missing a required field is malformed, and the
+        // client's capabilities are required on every one (revision
+        // 2026-07-28, which exempts no method).
+        if named.is_some()
+            && !params
+                .get("_meta")
+                .and_then(|meta| meta.get(CAPABILITIES_KEY))
+                .is_some_and(Value::is_object)
+        {
+            return Asked::Reply(rpc::error(
+                id,
+                rpc::INVALID_PARAMS,
+                &format!("Every request must carry {CAPABILITIES_KEY} in _meta"),
             ));
         }
         // A probe without a revision is answered in the stateless shape.

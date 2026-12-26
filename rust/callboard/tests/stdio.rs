@@ -185,7 +185,7 @@ fn a_change_is_announced_on_the_subscriptions_that_asked_for_it() {
             id,
             "subscriptions/listen",
             json!({
-                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
                 "notifications": { "resourceSubscriptions": uris },
             }),
         )

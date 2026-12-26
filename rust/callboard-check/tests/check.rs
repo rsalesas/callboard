@@ -55,6 +55,7 @@ fn a_server_built_on_the_kit_passes_with_nothing_to_warn_about() {
     assert_eq!(verdict(&report, "initialize.each-revision"), Verdict::Pass);
     assert_eq!(verdict(&report, "large-line.survives"), Verdict::Pass);
     for check in [
+        "stateless.client-capabilities",
         "stateless.listen",
         "stateless.listen-filter",
         "stateless.listen-cancelled",
@@ -114,6 +115,11 @@ fn a_command_that_cannot_start_is_an_error_not_a_report() {
 #[test]
 fn a_listening_request_handled_wrongly_is_caught() {
     let report = run("mislistens");
+    // It serves a request that does not say what its client can do.
+    assert_eq!(
+        verdict(&report, "stateless.client-capabilities"),
+        Verdict::Fail
+    );
     // It is acknowledged, under the right id…
     assert_eq!(verdict(&report, "stateless.listen"), Verdict::Pass);
     // …but agrees to a kind nobody asked for, and answers once cancelled.

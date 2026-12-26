@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_KEY: &str = "io.modelcontextprotocol/clientInfo";
 const SUBSCRIPTION_KEY: &str = "io.modelcontextprotocol/subscriptionId";
 const STATELESS: &str = "2026-07-28";
 const SESSIONED: &str = "2025-06-18";
@@ -716,9 +718,17 @@ fn tool_checks(tools: &[Value], report: &mut Report) {
 /// The stateless revision: no handshake, the revision named on every request.
 fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
     let mut session = Session::start(options)?;
-    let meta = |revision: &str| json!({ "_meta": { VERSION_KEY: revision } });
+    // What the revision requires of every request, and the name it asks for.
+    let meta = |revision: &str| {
+        json!({ "_meta": {
+            VERSION_KEY: revision,
+            CAPABILITIES_KEY: {},
+            CLIENT_KEY: { "name": "callboard-check", "version": env!("CARGO_PKG_VERSION") },
+        } })
+    };
 
-    let discover = session.ask(1, "server/discover", json!({}));
+    // The probe a host that speaks both kinds of revision sends first.
+    let discover = session.ask(1, "server/discover", meta(STATELESS));
     let offered = discover
         .as_ref()
         .and_then(|a| a.get("result"))
@@ -798,6 +808,21 @@ fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
             describe(refused.as_ref())
         ),
     );
+    // The client's capabilities are required on every request; one without
+    // them is malformed.
+    let bare = session.ask(
+        8,
+        "tools/list",
+        json!({ "_meta": { VERSION_KEY: STATELESS } }),
+    );
+    report.expect(
+        "stateless.client-capabilities",
+        code(bare.as_ref()) == Some(-32602),
+        format!(
+            "a request without the client's capabilities in _meta is refused with -32602: {}",
+            describe(bare.as_ref())
+        ),
+    );
     let mut call = meta(STATELESS);
     call["name"] = json!("callboard_check_no_such_tool");
     call["arguments"] = json!({});
@@ -833,7 +858,7 @@ fn listening(session: &mut Session, report: &mut Report) {
     });
     session.send(
         &json!({ "jsonrpc": "2.0", "id": LISTEN, "method": "subscriptions/listen", "params": {
-            "_meta": { VERSION_KEY: STATELESS },
+            "_meta": { VERSION_KEY: STATELESS, CAPABILITIES_KEY: {} },
             "notifications": asked,
         } })
         .to_string(),
@@ -893,7 +918,7 @@ fn listening(session: &mut Session, report: &mut Report) {
             .to_string(),
     );
     session.send(
-        &json!({ "jsonrpc": "2.0", "id": AFTER, "method": "tools/list", "params": { "_meta": { VERSION_KEY: STATELESS } } })
+        &json!({ "jsonrpc": "2.0", "id": AFTER, "method": "tools/list", "params": { "_meta": { VERSION_KEY: STATELESS, CAPABILITIES_KEY: {} } } })
             .to_string(),
     );
     let mut said = Vec::new();

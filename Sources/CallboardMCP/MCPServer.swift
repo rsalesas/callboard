@@ -108,6 +108,13 @@ public actor MCPServer {
                          "requested": .string(named)],
             ]]
         }
+        // A stateless request missing a required field is malformed, and
+        // the client's capabilities are required on every one (revision
+        // 2026-07-28, which exempts no method).
+        if named != nil, params["_meta"]?[Self.capabilitiesKey]?.objectValue == nil {
+            return reply(id: id, code: -32602,
+                         message: "every request must carry \(Self.capabilitiesKey) in _meta")
+        }
         // A probe without a revision is answered in the stateless shape.
         let stateless = named != nil || method == "server/discover"
 
@@ -149,6 +156,7 @@ public actor MCPServer {
     /// Where a stateless request names its revision, and where a result
     /// names who answered: both under `_meta`.
     static let versionKey = "io.modelcontextprotocol/protocolVersion"
+    static let capabilitiesKey = "io.modelcontextprotocol/clientCapabilities"
     static let serverInfoKey = "io.modelcontextprotocol/serverInfo"
     /// Where a notification names the listening request it belongs to.
     static let subscriptionKey = "io.modelcontextprotocol/subscriptionId"

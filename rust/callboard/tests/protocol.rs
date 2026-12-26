@@ -215,7 +215,7 @@ fn a_notification_is_never_answered_and_never_does_work() {
 #[test]
 fn a_stateless_request_is_answered_without_an_opening_exchange() {
     let server = example();
-    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision } });
+    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision, "io.modelcontextprotocol/clientCapabilities": {} } });
 
     let reply = ask(&server, &request(1, "tools/list", meta("2026-07-28")));
     assert_eq!(reply["result"]["resultType"], "complete");
@@ -581,7 +581,7 @@ fn a_server_with_no_resources_or_prompts_does_not_claim_them() {
 #[test]
 fn the_stateless_revision_has_no_ping_and_says_how_long_a_result_may_be_kept() {
     let server = example();
-    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision } });
+    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision, "io.modelcontextprotocol/clientCapabilities": {} } });
     let ping = ask(&server, &request(1, "ping", meta("2026-07-28")));
     assert_eq!(
         ping["error"]["code"], -32601,
@@ -648,7 +648,7 @@ fn a_listening_request_is_acknowledged_with_what_the_server_will_send() {
     let server = Arc::new(server);
     let listen = |id: Value, notifications: Value| {
         json!({ "jsonrpc": "2.0", "id": id, "method": "subscriptions/listen", "params": {
-            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
             "notifications": notifications,
         } })
         .to_string()
@@ -694,7 +694,7 @@ fn a_listening_request_is_acknowledged_with_what_the_server_will_send() {
         &request(
             3,
             "subscriptions/listen",
-            json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
+            json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
         ),
     );
     assert_eq!(bare["error"]["code"], -32602);
@@ -712,7 +712,7 @@ fn a_listening_request_is_acknowledged_with_what_the_server_will_send() {
 
 #[test]
 fn only_a_server_that_can_announce_changes_says_it_can() {
-    let meta = json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } });
+    let meta = json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } });
     let subscribe = |server: &Arc<Server>| {
         ask(server, &request(1, "server/discover", meta.clone()))["result"]["capabilities"]
             ["resources"]["subscribe"]
@@ -737,10 +737,60 @@ fn only_a_server_that_can_announce_changes_says_it_can() {
             3,
             "subscriptions/listen",
             json!({
-                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
                 "notifications": { "resourceSubscriptions": ["example://notes"] },
             }),
         ),
     );
     assert_eq!(ack["params"]["notifications"], json!({}));
+}
+
+#[test]
+fn a_stateless_request_must_say_what_its_client_can_do() {
+    let server = example();
+    let version = "io.modelcontextprotocol/protocolVersion";
+    let capabilities = "io.modelcontextprotocol/clientCapabilities";
+    // The revision requires the client's capabilities on every request, and
+    // exempts none: not discovery, and not a listening request.
+    for method in ["tools/list", "server/discover", "subscriptions/listen"] {
+        let reply = ask(
+            &server,
+            &request(
+                1,
+                method,
+                json!({ "_meta": { version: "2026-07-28" }, "notifications": {} }),
+            ),
+        );
+        assert_eq!(reply["error"]["code"], -32602, "{method}");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(capabilities),
+            "{method}"
+        );
+    }
+    // Capabilities that are not an object are not capabilities.
+    let reply = ask(
+        &server,
+        &request(
+            2,
+            "tools/list",
+            json!({ "_meta": { version: "2026-07-28", capabilities: true } }),
+        ),
+    );
+    assert_eq!(reply["error"]["code"], -32602);
+    // A revision the kit does not speak is still what is said first: the
+    // host must pick another before anything else about it matters.
+    let reply = ask(
+        &server,
+        &request(
+            3,
+            "tools/list",
+            json!({ "_meta": { version: "2031-01-01" } }),
+        ),
+    );
+    assert_eq!(reply["error"]["code"], -32022);
+    // A session's request has no such metadata and needs none.
+    assert!(ask(&server, &request(4, "tools/list", json!({})))["result"]["tools"].is_array());
 }
