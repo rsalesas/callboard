@@ -371,6 +371,15 @@
   <p class="lede">Newest first. One entry per conversation that moved something; what was said, what changed, what is still open because of it.</p>
 
   <div class="entry">
+    <div class="when">2026-12-26 · Claude, under a standing instruction · gaps of the first versions</div>
+    <h4>What the adopters' own fixes taught the kit</h4>
+    <p><strong>Said.</strong> The maintainer's instruction stood: do not stop until the defects are fixed and the libraries are built.</p>
+    <p><strong>Found.</strong> Fixing helpers in the products showed two faults the kit's Bridge could share: an unreadable line that nobody answers when no App is reachable, and a Host's name lost on reconnecting. The kit had the first and not the second, because its hello carries the name every time. A helper that replays the opening exchange must keep only one that was answered, and must hold a Host request that happens to carry its own id.</p>
+    <p><strong>Changed.</strong> Spec 0.5: the in-turn rule in the Swift tool table, the Peer policy asked by the socket server before it reads, the unreadable line answered, and two more Checker groups.</p>
+    <p><strong>Open because of it.</strong> Whether a Bridge should replay the opening exchange at all, or the App should need nothing from it, is not written down; today the kit relies on the App tolerating requests before the exchange (§5.1).</p>
+  </div>
+
+  <div class="entry">
     <div class="when">2026-12-26 · the maintainer and Claude · the libraries built</div>
     <h4>Three libraries, and a correction the Checker forced</h4>
     <p><strong>Said.</strong> "OK let's do this in steps, let's fix all the defects, then build all the libraries we will need."</p>

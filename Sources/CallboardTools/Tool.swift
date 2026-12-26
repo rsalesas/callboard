@@ -9,6 +9,8 @@ public enum Code {
     public static let invalidArguments = "E_INVALID_ARGUMENTS"
     public static let pathOutsideRoot = "E_PATH_OUTSIDE_ROOT"
     public static let timeout = "E_TIMEOUT"
+    /// A tool that was told to stop has not stopped yet (SPEC §5.4).
+    public static let busy = "E_BUSY"
     public static let `internal` = "E_INTERNAL"
     public static let outputTruncated = "W_OUTPUT_TRUNCATED"
 }

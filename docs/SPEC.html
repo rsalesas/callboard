@@ -172,7 +172,7 @@
       between the process a host launches and that app.
     </p>
     <dl class="meta-row">
-      <div><dt>Version</dt><dd>0.4 — skeleton</dd></div>
+      <div><dt>Version</dt><dd>0.5 — skeleton</dd></div>
       <div><dt>Date</dt><dd>2026-12-23</dd></div>
       <div><dt>Status</dt><dd>Draft for design conversation</dd></div>
       <div><dt>Repo</dt><dd>callboard</dd></div>
@@ -601,7 +601,6 @@
   <h3><span class="n">6.6</span>What the Swift module's first version does not yet do <span class="chip chip-proposed">proposed</span></h3>
   <p>The module implements §6.1–§6.5, §7.1 and §7.3 with path confinement as §9.3, and is tested against them.</p>
   <ul>
-    <li><strong>The in-turn rule of §5.4</strong> is not enforced by the table: a tool past its deadline is told to stop and its call refused, but nothing keeps the next call waiting for it.</li>
     <li><strong>The fence of §7.4 and image blocks</strong> are not provided by the table; the protocol layer still lifts an image out of an Envelope as before.</li>
     <li><strong>Derived schemas</strong> wait on Q4, as in §9.5.</li>
     <li><strong>Resources and prompts</strong> are not declared through the table; a product that has them still writes its own Engine.</li>
@@ -776,7 +775,6 @@
   <h3><span class="n">8.7</span>What the first version does not yet do <span class="chip chip-proposed">proposed</span></h3>
   <p>The module implements §8.2–§8.4 for the Bridge's side, and the Peer policy and Handshake answers an App needs.</p>
   <ul>
-    <li><strong>The App's accepting loop</strong> is not wired: the transport's socket server does not yet ask the Peer policy before reading, so an App calls the policy itself on each accepted socket.</li>
     <li><strong>Hand-over (§8.5)</strong> is not provided; it waits on Q7.</li>
     <li><strong>Roles</strong> are carried in hello and left to the App to enforce.</li>
     <li><strong>Allowed and earlier-helper verdicts against a signed build</strong> have been exercised only with an unsigned test process: refusal, and acceptance by listed hash. <span class="chip chip-verify">verify</span> A signed helper and App confirm the requirement path before an adopter ships on it.</li>
@@ -886,8 +884,6 @@
   document alone is a warning, and fails it only when asked. It never calls a Tool that exists.</p>
   <ul>
     <li><strong>Product probes (§10.2)</strong> are not read, so nothing that needs a real call is checked: a misspelt argument, the agreement of text and structured content, <code>ping</code> during a slow call, a cancelled call.</li>
-    <li><strong>An oversize line</strong> is not sent.</li>
-    <li><strong>Only one sessioned Revision</strong> is asked for by name; the others are not each agreed in turn.</li>
     <li><strong>The transcripts in <code>fixtures/</code></strong> are not replayed.</li>
   </ul>
 </section>
@@ -1266,6 +1262,7 @@ server.serve_stdio()                                   <i>// returns when input 
   <table>
     <thead><tr><th>Version</th><th>What moved</th><th>Why</th></tr></thead>
     <tbody>
+      <tr><td class="num">0.5</td><td><strong>Three gaps of the first versions closed.</strong> §6.6: the Swift tool table keeps the in-turn rule of §5.4 and refuses with <code>E_BUSY</code>. §8.7: the socket server asks the Peer policy before it reads a byte, and a Bridge answers an unreadable line itself when no App can. §10.4: the Checker asks for every sessioned Revision and an unknown one, and sends a line far longer than a message.</td><td>The maintainer's standing instruction of 2026-12-26 not to stop until the defects are fixed and the libraries built. Claude chose these three because each was listed as lacking and none waits on an open question. Run against a Server on neither kit, the new Revision check found it echoing a Revision it does not speak.</td></tr>
       <tr><td class="num">0.4</td><td><strong>The libraries exist, and the stateless Revision was read again.</strong> §4.1: the Swift tool and bridge modules and the Checker move from new to first version, each with a subsection saying what it lacks (§6.6, §8.7, §10.4, all new). §5.1 states what a stateless result carries; §5.2 corrects <code>ping</code> and subscriptions, which the stateless Revision removed. §9.5: the crate now serves resources and prompts and can publish a Schema a product already has.</td><td>The maintainer, 2026-12-26: "let's fix all the defects, then build all the libraries we will need." Reading the published Revision for the Checker showed that the document had <code>ping</code> answered in both modes; it was removed there. Claude chose to keep answering it in the sessioned Revisions and to make a stateless answer a warning in the Checker, not a failure, because a Server that still answers harms no Host.</td></tr>
       <tr><td class="num">0.3</td><td><strong>What moving the first Server showed.</strong> §5.4 gains a rule for a tool that does not stop, and Appendix B the Code <code>E_BUSY</code>. §6.1 lets a product with published names keep them (Q8, new). §6.3 gains the structure shape. §7.1 lets a tool answer in its own fields and give its own text (Q9, new). §9.5 notes repeated keys. S2 is marked partly met, and Q2 as pressing.</td><td>The maintainer, 2026-12-23, chose to move the smallest hand-written Server first. Each change is something that Server needed and the 0.2 text did not allow; the reasoning for each is in the brainstorm's log. The §5.4 rule is Claude's judgement: without it, a timed-out tool and the next one ran at once over the same state, which that Server had never had to consider.</td></tr>
       <tr><td class="num">0.2</td><td><strong>The Rust kit is its own protocol core.</strong> Q1 closed as D9; §9.1 moves from open to decided, and §16.1, §16.5 and §16.6 now name D9 as what a failed S2 would reopen. §9.5 added: what the crate's first version does not yet do. §5.4 corrected: a closing Host no longer cancels calls outright; they are given a bounded moment to reply first, with a target in §16.3. §4.1 marks the crate as having a first version. Q2 notes that the crate sits in this repository provisionally.</td><td>The maintainer, 2026-12-23, asked whether the Rust kit should implement the protocol itself like the Swift one: "Sure let's do it." The §5.4 correction came from writing the crate: a Server that drops every reply the moment its input closes cannot be driven by a script or a Checker.</td></tr>
@@ -1279,7 +1276,7 @@ server.serve_stdio()                                   <i>// returns when input 
 </div>
 
 <footer class="doc">
-  Callboard · product specification · v0.4 skeleton · 2026-12-26. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
+  Callboard · product specification · v0.5 skeleton · 2026-12-26. Sources and lineage: <a href="BRAINSTORM.html">BRAINSTORM.html</a> §6.
 </footer>
 
 <script>

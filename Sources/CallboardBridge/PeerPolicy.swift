@@ -89,3 +89,13 @@ public struct PeerPolicy: Sendable {
         (SecCopyErrorMessageString(status, nil) as String?) ?? "error \(status)"
     }
 }
+
+extension PeerPolicy {
+    /// What a socket server asks of each accepted socket: nil to let the
+    /// peer in, or the refusal line to send before closing.
+    ///
+    ///     SocketServer(handlers: handlers, admit: policy.admission)
+    public var admission: @Sendable (Int32) -> String? {
+        { socket in Handshake.refusal(for: self.verdict(forSocket: socket))?.json.stringified() }
+    }
+}

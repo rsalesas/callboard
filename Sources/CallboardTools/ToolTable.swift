@@ -7,6 +7,10 @@ import Foundation
 import Synchronization
 import CallboardJSON
 
+private final class Lingering: Sendable {
+    let count = Mutex(0)
+}
+
 public struct ToolTable: Sendable {
     public typealias Handler = @Sendable (Arguments) async throws -> JSON
 
@@ -26,6 +30,9 @@ public struct ToolTable: Sendable {
     /// Shared by every tool name, with its underscore: `product_`. Empty for
     /// a product whose names were published before it adopted the kit.
     public let prefix: String
+    /// Tools past their deadline that have not yet returned. Shared by every
+    /// copy of the table, since they are one product's tools.
+    private let lingering = Lingering()
 
     public init(prefix: String) { self.prefix = prefix }
 
@@ -71,9 +78,18 @@ public struct ToolTable: Sendable {
         } catch {
             return error.envelope
         }
+        // In turn (SPEC §5.4): nothing starts beside a tool that was told to
+        // stop and has not, since it may still be changing what this would read.
+        guard lingering.count.withLock({ $0 == 0 }) else {
+            return Refusal(Code.busy, "an earlier call is still stopping",
+                           hint: "Try again in a moment.").envelope
+        }
         let args = Arguments(object, schema: entry.tool.input, roots: roots)
         let handler = entry.handler
-        let outcome = await Self.race(deadline) { () async -> JSON in
+        let lingering = lingering
+        let outcome = await Self.race(deadline, late: { started in
+            lingering.count.withLock { $0 += started ? 1 : -1 }
+        }) { () async -> JSON in
             do {
                 return Self.success(try await handler(args))
             } catch let refusal as Refusal {
@@ -122,7 +138,10 @@ public struct ToolTable: Sendable {
     /// The work's value, or nil if the deadline came first. The work is
     /// cancelled then, and also when the caller is; work that ignores
     /// cancellation is left to finish on its own and its value is dropped.
-    private static func race(_ deadline: Duration, _ work: @escaping @Sendable () async -> JSON) async -> JSON? {
+    /// `late(true)` is called when the caller stops waiting for work that has
+    /// not returned, and `late(false)` when that work does return.
+    private static func race(_ deadline: Duration, late: @escaping @Sendable (Bool) -> Void = { _ in },
+                             _ work: @escaping @Sendable () async -> JSON) async -> JSON? {
         // The work may finish before anyone is waiting for it, so the slot
         // holds either the waiter or the value, whichever came first.
         enum Slot {
@@ -131,6 +150,8 @@ public struct ToolTable: Sendable {
             case finished(JSON?)
         }
         let slot = Mutex(Slot.empty)
+        // 0 running, 1 given up on while running, 2 returned.
+        let phase = Mutex(0)
         let finish: @Sendable (JSON?) -> Void = { value in
             slot.withLock { state in
                 switch state {
@@ -142,11 +163,25 @@ public struct ToolTable: Sendable {
                 }
             }
         }
-        let job = Task { finish(await work()) }
+        let job = Task {
+            let value = await work()
+            let wasLate = phase.withLock { state in
+                defer { state = 2 }
+                return state == 1
+            }
+            if wasLate { late(false) }
+            finish(value)
+        }
         let timer = Task {
             try? await Task.sleep(for: deadline)
             if !Task.isCancelled {
                 job.cancel()
+                let stillRunning = phase.withLock { state in
+                    guard state == 0 else { return false }
+                    state = 1
+                    return true
+                }
+                if stillRunning { late(true) }
                 finish(nil)
             }
         }

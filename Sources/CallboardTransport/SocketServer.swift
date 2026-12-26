@@ -78,15 +78,23 @@ public final class SocketServer: @unchecked Sendable {
     private var acceptSource: DispatchSourceRead?
     private var connections: [String: LineConnection] = [:]
     private var nextID = 0
+    private let admit: (@Sendable (Int32) -> String?)?
     private var stopped = false
     private var streams: [Int: AsyncStream<SocketEvent>.Continuation] = [:]
     private var nextStream = 0
 
     /// - Parameter handlers: nil for a consumer that would rather read
     ///   `events()`. Both may be used at once; the handlers are called first.
+    /// - Parameter admit: asked once for every accepted socket, before a
+    ///   byte of it is read. Nil lets the peer in; a line turns it away:
+    ///   the line is written, the socket closed, and nothing is said of it
+    ///   to the handlers. It runs on the server's queue and must not block
+    ///   for long.
     public init(handlers: Handlers? = nil,
                 maxLineBytes: Int = SocketServer.defaultMaxLineBytes,
-                maxQueuedBytes: Int = SocketServer.defaultMaxQueuedBytes) {
+                maxQueuedBytes: Int = SocketServer.defaultMaxQueuedBytes,
+                admit: (@Sendable (Int32) -> String?)? = nil) {
+        self.admit = admit
         self.handlers = handlers
         self.maxLineBytes = maxLineBytes
         self.maxQueuedBytes = maxQueuedBytes
@@ -274,6 +282,18 @@ public final class SocketServer: @unchecked Sendable {
             guard fd >= 0 else {
                 if errno == EINTR { continue }
                 return   // EAGAIN: that was all of them
+            }
+            if let refusal = admit?(fd) {
+                // Turned away before it is read (SPEC §8.2). The line is
+                // short, so one write is enough; a peer that does not read
+                // it loses it.
+                let line = refusal.hasSuffix("\n") ? refusal : refusal + "\n"
+                var off: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &off, socklen_t(MemoryLayout<Int32>.size))
+                _ = line.withCString { write(fd, $0, strlen($0)) }
+                Darwin.close(fd)
+                Log.say("refused a peer on fd=\(fd)")
+                continue
             }
             nextID += 1
             let clientId = "c\(nextID)"

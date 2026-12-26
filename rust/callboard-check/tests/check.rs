@@ -34,8 +34,10 @@ fn a_server_built_on_the_kit_passes_with_nothing_to_warn_about() {
         .collect();
     assert!(trouble.is_empty(), "{trouble:#?}");
     assert!(report.passed());
+    assert_eq!(verdict(&report, "initialize.each-revision"), Verdict::Pass);
+    assert_eq!(verdict(&report, "large-line.survives"), Verdict::Pass);
     assert!(
-        report.count(Verdict::Pass) >= 28,
+        report.count(Verdict::Pass) >= 30,
         "{} checks passed",
         report.count(Verdict::Pass)
     );

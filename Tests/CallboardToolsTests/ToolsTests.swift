@@ -131,6 +131,34 @@ struct CallTests {
         #expect(clock.now - started < .seconds(5))
     }
 
+    @Test("nothing starts beside a tool that was told to stop and has not; once it has, calls run again")
+    func inTurn() async throws {
+        var table = ToolTable(prefix: "example_")
+        table.deadline = .milliseconds(100)
+        let release = DispatchSemaphore(value: 0)
+        table.add(Tool("example_stuck", title: "Stuck", description: "Ignores being told to stop.", kind: .read)) { _ in
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().async { release.wait(); done.resume() }
+            }
+            return [:]
+        }
+        table.add(Tool("example_quick", title: "Quick", description: "Returns at once.", kind: .read)) { _ in [:] }
+
+        #expect(await table.call("example_stuck", arguments: [:])?["code"] == "E_TIMEOUT")
+        let beside = try #require(await table.call("example_quick", arguments: [:]))
+        #expect(beside["code"] == "E_BUSY")
+        #expect(beside["ok"] == false)
+
+        release.signal()
+        var after: JSON?
+        for _ in 0..<100 {
+            after = await table.call("example_quick", arguments: [:])
+            if after?["ok"] == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(after?["ok"] == true)
+    }
+
     @Test("a reply past the limit is written whole to a file and cut short")
     func limit() async throws {
         var limited = table()

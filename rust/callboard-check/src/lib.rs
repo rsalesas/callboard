@@ -241,8 +241,81 @@ fn describe(answer: Option<&Value>) -> String {
 pub fn check(options: &Options) -> Result<Report, String> {
     let mut report = Report::default();
     sessioned(options, &mut report)?;
+    revisions(options, &mut report)?;
+    large_line(options, &mut report)?;
     stateless(options, &mut report)?;
     Ok(report)
+}
+
+/// Every sessioned revision, oldest last. A server need not speak them all:
+/// asked for one it does not, it answers with one it does.
+const SESSIONED_REVISIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+fn opening(revision: &str) -> Value {
+    json!({
+        "protocolVersion": revision,
+        "capabilities": {},
+        "clientInfo": { "name": "callboard-check", "version": env!("CARGO_PKG_VERSION") },
+    })
+}
+
+/// A fresh server for each revision, since a session agrees one once.
+fn revisions(options: &Options, report: &mut Report) -> Result<(), String> {
+    let mut wrong = Vec::new();
+    let mut spoken = Vec::new();
+    for asked in SESSIONED_REVISIONS.iter().copied().chain(["1999-01-01"]) {
+        let mut session = Session::start(options)?;
+        let hello = session.ask(1, "initialize", opening(asked));
+        let agreed = hello
+            .as_ref()
+            .and_then(|answer| answer["result"]["protocolVersion"].as_str())
+            .map(str::to_string);
+        session.close(options.patience);
+        match agreed {
+            Some(revision)
+                if SESSIONED_REVISIONS.contains(&revision.as_str()) || revision == STATELESS =>
+            {
+                if revision == asked {
+                    spoken.push(revision);
+                }
+            }
+            other => wrong.push(format!(
+                "asked for {asked}, got {}",
+                other.unwrap_or_else(|| "no revision".into())
+            )),
+        }
+    }
+    report.expect(
+        "initialize.each-revision",
+        wrong.is_empty(),
+        if wrong.is_empty() {
+            format!(
+                "speaks {}; any other is answered with one of them",
+                spoken.join(", ")
+            )
+        } else {
+            wrong.join("; ")
+        },
+    );
+    Ok(())
+}
+
+/// A line far longer than any message: the server may refuse it, but the
+/// next request must still be answered.
+fn large_line(options: &Options, report: &mut Report) -> Result<(), String> {
+    let mut session = Session::start(options)?;
+    session.ask(1, "initialize", opening(SESSIONED));
+    session.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    session.send(&"x".repeat(4 * 1024 * 1024));
+    // Whatever it says of that line, the next request is what counts.
+    let after = session.ask(2, "ping", json!({}));
+    report.expect(
+        "large-line.survives",
+        after.is_some(),
+        "after a 4 MiB line that is not a message, the next request went unanswered",
+    );
+    session.close(options.patience);
+    Ok(())
 }
 
 fn sessioned(options: &Options, report: &mut Report) -> Result<(), String> {

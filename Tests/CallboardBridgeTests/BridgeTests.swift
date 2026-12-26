@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import CallboardJSON
 import CallboardTransport
@@ -317,6 +318,34 @@ struct PeerTests {
         channel.close()
         #expect(channel.readLine() == nil)
         #expect(SocketChannel(path: "/tmp/cb-nothing-here.sock") == nil)
+    }
+
+    @Test("a server that asks the policy turns a refused peer away before reading it, and lets an allowed one in")
+    func admission() throws {
+        func serve(_ policy: PeerPolicy) throws -> (first: String?, opened: Bool) {
+            let path = "/tmp/cb-\(UUID().uuidString.prefix(8)).sock"
+            let opened = Mutex(false)
+            let server = SocketServer(handlers: .init(opened: { _ in opened.withLock { $0 = true } },
+                                                      line: { _, _ in }),
+                                      admit: policy.admission)
+            try server.start(at: path)
+            defer { server.stop() }
+            let channel = try #require(SocketChannel(path: path))
+            defer { channel.close() }
+            // An allowed peer is sent nothing, so give the read something to end on.
+            _ = channel.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { channel.close() }
+            let first = channel.readLine()
+            return (first, opened.withLock { $0 })
+        }
+        let refused = try serve(PeerPolicy(requirement: #"identifier "example.not-this-process" and anchor apple"#))
+        let line = try JSON.parse(try #require(refused.first))
+        #expect(line["refused"]?["code"]?.stringValue == Handshake.peerRefused)
+        #expect(!refused.opened)
+
+        let allowed = try serve(.sameUser)
+        #expect(allowed.first == nil)
+        #expect(allowed.opened)
     }
 
     @Test("the same user is the floor; a signing requirement the peer does not meet refuses it")
