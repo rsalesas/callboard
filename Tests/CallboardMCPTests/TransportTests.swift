@@ -270,6 +270,75 @@ struct OutOfTurnTests {
         #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2])
     }
 
+    @Test("a ping sent while a call let go by a hand-over called off runs is answered before the call is")
+    func pingDuringRelease() async throws {
+        let engine = SlowEngine()
+        let server = MCPServer(engine: engine)
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(wait(7, ms: 400) + request(8, "tools/list") + "\n")
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        // Letting go does not wait for what was held to be answered.
+        let began = ContinuousClock.now
+        await server.release()
+        #expect(ContinuousClock.now - began < .milliseconds(200))
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(request(9, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        // The ping overtook the held call; the held listing kept its place.
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [9, 7, 8])
+        #expect(await server.handOver() == nil)
+    }
+
+    @Test("a call let go by a hand-over called off and then cancelled is stopped and not answered; one cancelled while held never starts")
+    func cancelledDuringRelease() async throws {
+        let cancel = { (id: Int) in
+            (["jsonrpc": "2.0", "method": "notifications/cancelled",
+              "params": ["requestId": .number(Double(id))]] as JSON).stringified() + "\n"
+        }
+        let engine = SlowEngine()
+        let server = MCPServer(engine: engine)
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let began = ContinuousClock.now
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(wait(7, ms: 30_000) + wait(8, ms: 30_000))
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        // Once both are held, so that the cancellation is held with them
+        // and is not heard while the second is still on its way.
+        session.send(cancel(8))
+        while await server.handOver()?.held.count != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        await server.release()
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(cancel(7) + request(9, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        #expect(ContinuousClock.now - began < .seconds(5))
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [9])
+        #expect(await engine.started == 1)
+        #expect(await engine.stopped == 1)
+    }
+
+    @Test("a line that arrives after a hand-over is called off is answered behind what was held, not before")
+    func orderAfterRelease() async throws {
+        let server = MCPServer(engine: SlowEngine())
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(wait(1, ms: 100) + request(2, "tools/list") + "\n")
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await server.release()
+        session.send(request(3, "tools/list") + "\n" + wait(4, ms: 1))
+        session.hangUp()
+        await serving.value
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2, 3, 4])
+    }
+
     @Test("a 4 MiB line that is not a message is answered, and the next request with it, in well under a second each")
     func hugeLine() async throws {
         let session = Session()

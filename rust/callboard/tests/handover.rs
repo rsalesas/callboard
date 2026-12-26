@@ -355,3 +355,46 @@ fn without_a_session_the_notice_goes_to_the_listening_requests_that_asked_for_it
     );
     assert_eq!(acknowledged["params"]["notifications"], json!({}));
 }
+
+#[test]
+fn a_ping_is_answered_while_a_call_let_go_by_a_hand_over_called_off_runs() {
+    let (first, hand_over) = handing("release-ping");
+    let mut host = Host::launch(first);
+    hand_over.hold(64);
+    host.send(&call(7, "example_slow", json!({ "ms": 400 })));
+    host.send(&request(8, "tools/list", json!({})));
+    wait_for("both to be held", || {
+        hand_over.take().is_some_and(|state| state.held.len() == 2)
+    });
+    // Letting go does not wait for what was held to be answered.
+    let began = Instant::now();
+    hand_over.release();
+    assert!(began.elapsed() < Duration::from_millis(200));
+    host.send(&request(9, "ping", json!({})));
+    // The listing is not a call, so it does not wait behind one; the ping
+    // overtakes the held call, which is the point.
+    let mut order = vec![host.next()["id"].clone(), host.next()["id"].clone()];
+    order.sort_by_key(Value::as_i64);
+    assert_eq!(order, [json!(8), json!(9)]);
+    assert_eq!(host.next()["id"], 7);
+    host.hang_up();
+}
+
+#[test]
+fn a_call_let_go_by_a_hand_over_called_off_can_still_be_cancelled() {
+    let (first, hand_over) = handing("release-cancel");
+    let mut host = Host::launch(first);
+    hand_over.hold(64);
+    host.send(&call(7, "example_slow", json!({ "ms": 30_000 })));
+    wait_for("the call to be held", || {
+        hand_over.take().is_some_and(|state| state.held.len() == 1)
+    });
+    hand_over.release();
+    let began = Instant::now();
+    host.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 7 } }).to_string());
+    host.send(&request(9, "ping", json!({})));
+    assert_eq!(host.next()["id"], 9);
+    assert!(host.nothing_for(Duration::from_millis(100)));
+    let took = host.hang_up();
+    assert!(began.elapsed() < Duration::from_secs(5), "took {took:?}");
+}

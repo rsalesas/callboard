@@ -152,8 +152,9 @@ public struct StdioTransport: Sendable {
 
         // A server that took a connection over has things to say before
         // it is asked anything; one that did not says nothing here. Later,
-        // a server that stops holding says so by a tick.
-        await server.whenOwed { continuation.yield(.tick) }
+        // a server that stops holding says so by a tick, and what it held
+        // is asked for below.
+        await server.whenOwed(takesHeld: true) { continuation.yield(.tick) }
         let held = await server.takeOver()
         for line in await server.owedNow() {
             if !write(line) { return }
@@ -233,6 +234,16 @@ public struct StdioTransport: Sendable {
             guard waiting == 0 else { continue }
             // A cancellation that named nothing still waiting names nothing.
             calls.withLock { $0.cancelled.removeAll() }
+
+            // A hand-over called off: what the server held goes the way a
+            // line goes, as what another server held does when this one
+            // starts. Asked for only now, with nothing on its way to the
+            // server, so that all of it has been held and comes back in
+            // the order it arrived; the server holds until it is asked.
+            for message in await server.takeReleased() {
+                if !(await take(message)) { break loop }
+            }
+            guard waiting == 0 else { continue }
 
             // Whatever changed during that round trip — or, on a tick,
             // since the last one.
