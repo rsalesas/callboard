@@ -22,7 +22,9 @@
 // through, so an integer id above 2⁵³ would not come back as it went in.
 // Hosts count from zero or send strings.
 
+import Synchronization
 import CallboardJSON
+import CallboardTools
 
 public actor MCPServer {
     private let engine: any EngineClient
@@ -44,6 +46,9 @@ public actor MCPServer {
 
     private let name: String
     private let version: String
+    private let deadline: Duration
+    /// Calls that passed the deadline and have not yet returned.
+    private var lingering = 0
 
     // Hand-over (SPEC §8.5). What a session agreed and what the host was
     // last told are kept so that they can be carried to another server.
@@ -76,8 +81,12 @@ public actor MCPServer {
     ///     build of itself. A server that does tells its host that a changed
     ///     tool list is announced, since after a hand-over it may be.
     ///   - resuming: what another server left for this one.
+    ///   - deadline: how long a tool call may take, whatever the engine
+    ///     (SPEC §5.4). Past it the host is sent a refusal with `E_TIMEOUT`
+    ///     and the call is told to stop.
     public init(engine: any EngineClient, name: String = "mcp-server", version: String = "0",
-                handsOver: Bool = false, resuming: HandOver? = nil) {
+                deadline: Duration = .seconds(200), handsOver: Bool = false, resuming: HandOver? = nil) {
+        self.deadline = deadline
         self.engine = engine
         self.name = name
         self.version = version
@@ -406,7 +415,7 @@ public actor MCPServer {
             return reply(id: id, code: -32602, message: "unknown tool '\(name)'")
         }
         do {
-            let envelope = try await engine.call(name: name, arguments: arguments)
+            let envelope = try await call(name, arguments: arguments)
             // §10.4: a refusal is a result the model can read and act on,
             // not a JSON-RPC error. The envelope goes through as it came —
             // the MCP layer "never rewrites them" (PD1) — and `isError` is
@@ -430,6 +439,56 @@ public actor MCPServer {
     /// model. The two say the same thing: the structured copy is the value
     /// the text prints. Structured content came with revision 2025-06-18, so
     /// a session that agreed an earlier one is sent the text alone.
+    /// Asks the engine, and waits for it no longer than the deadline. Past
+    /// it the call is told to stop and the host is answered with a refusal;
+    /// a call that does not stop is left to return in its own time, and
+    /// until it has, no other is started beside it (SPEC §5.4: in turn),
+    /// since it may still be changing what the next would read.
+    private func call(_ name: String, arguments: JSON) async throws -> JSON {
+        guard lingering == 0 else {
+            return ["ok": false, "code": .string(Code.busy), "error": "an earlier call is still stopping",
+                    "hint": "Try again in a moment."]
+        }
+        let engine = engine
+        let work = Task { try await engine.call(name: name, arguments: arguments) }
+        // Whichever comes first, the answer or the deadline, is taken once.
+        let taken = Mutex<CheckedContinuation<Result<JSON, any Error>?, Never>?>(nil)
+        let take: @Sendable (Result<JSON, any Error>?) -> Void = { outcome in
+            taken.withLock { waiting in
+                waiting?.resume(returning: outcome)
+                waiting = nil
+            }
+        }
+        let timer = Task { [deadline] in
+            if (try? await Task.sleep(for: deadline)) != nil { take(nil) }
+        }
+        let outcome = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                taken.withLock { $0 = continuation }
+                Task { take(await work.result) }
+            }
+        } onCancel: {
+            // The host cancelled: the engine is told, and its answer, or
+            // the deadline, still ends the wait.
+            work.cancel()
+        }
+        timer.cancel()
+        guard let outcome else {
+            work.cancel()
+            lingering += 1
+            Task {
+                _ = await work.result
+                self.returned()
+            }
+            return ["ok": false, "code": .string(Code.timeout),
+                    "error": .string("\(name) did not finish within \(deadline.components.seconds) s"),
+                    "hint": ""]
+        }
+        return try outcome.get()
+    }
+
+    private func returned() { lingering -= 1 }
+
     private func content(_ text: String, structured: JSON? = nil, isError: Bool,
                          image: (data: String, mimeType: String)? = nil) -> JSON {
         var blocks: [JSON] = [["type": "text", "text": .string(text)]]
@@ -568,7 +627,7 @@ public actor MCPServer {
     /// deadline its call was given.
     public var isQuiet: Bool {
         get async {
-            guard inFlight == 0 else { return false }
+            guard inFlight == 0, lingering == 0 else { return false }
             return await engine.isSettled()
         }
     }
