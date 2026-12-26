@@ -808,6 +808,22 @@ fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
             describe(refused.as_ref())
         ),
     );
+    // No opening exchange in this revision: asked for one statelessly, a
+    // server refuses. The revision leaves the code to the server.
+    let mut hello = meta(STATELESS);
+    hello["protocolVersion"] = json!(SESSIONED);
+    hello["capabilities"] = json!({});
+    let hello = session.ask(9, "initialize", hello);
+    report.prefer(
+        "stateless.no-initialize",
+        hello
+            .as_ref()
+            .is_some_and(|answer| answer.get("error").is_some()),
+        format!(
+            "{STATELESS} has no opening exchange; initialize naming it should be an error: {}",
+            describe(hello.as_ref())
+        ),
+    );
     // The client's capabilities are required on every request; one without
     // them is malformed.
     let bare = session.ask(

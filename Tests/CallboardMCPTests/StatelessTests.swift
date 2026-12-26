@@ -124,6 +124,30 @@ struct StatelessTests {
         #expect(sessioned["result"]?["tools"]?.arrayValue != nil)
     }
 
+    @Test("the stateless revision has no opening exchange to answer")
+    func noInitialize() async throws {
+        let engine = FakeEngine()
+        let server = MCPServer(engine: engine)
+        _ = await server.handle(line: request(1, "resources/subscribe", ["uri": "example://project"]))
+
+        let reply = try #require(await server.handle(line:
+            request(2, "initialize", stateless(extra: [("protocolVersion", "2025-06-18")]))))
+        #expect(reply["error"]?["code"]?.numberValue == -32601)
+        #expect(reply["error"]?["data"]?["supported"]?[0] == "2026-07-28")
+        #expect(reply["result"] == nil)
+        // Its notice is a notification like any other: never answered.
+        let notice: JSON = ["jsonrpc": "2.0", "method": "notifications/initialized", "params": stateless()]
+        #expect(await server.handle(line: notice.stringified()) == nil)
+        // Neither began a session: the subscription made before a
+        // handshake is still waiting for one.
+        #expect(await server.hasSubscriptions == false)
+
+        // A session's opening exchange is answered as it always was.
+        let hello = try #require(await server.handle(line: request(3, "initialize", ["protocolVersion": "2025-06-18"])))
+        #expect(hello["result"]?["protocolVersion"] == "2025-06-18")
+        #expect(await server.hasSubscriptions)
+    }
+
     @Test("a sessioned reply is what it was: no result type, no lifetime, no name in _meta")
     func sessionedUnchanged() async throws {
         let server = await initialisedServer(FakeEngine())

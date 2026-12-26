@@ -542,6 +542,15 @@ impl Server {
         };
 
         match method {
+            // The stateless revision has no opening exchange, so there
+            // `initialize` is a method that does not exist. The revisions
+            // that do exist are named, for a host with nothing else to go on.
+            "initialize" if named.is_some() => Asked::Reply(rpc::error_with(
+                id,
+                rpc::METHOD_NOT_FOUND,
+                "Method not found: initialize (this revision has no opening exchange)",
+                json!({ "supported": rpc::all_revisions() }),
+            )),
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str);
                 finish(

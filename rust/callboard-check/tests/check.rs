@@ -55,6 +55,7 @@ fn a_server_built_on_the_kit_passes_with_nothing_to_warn_about() {
     assert_eq!(verdict(&report, "initialize.each-revision"), Verdict::Pass);
     assert_eq!(verdict(&report, "large-line.survives"), Verdict::Pass);
     for check in [
+        "stateless.no-initialize",
         "stateless.client-capabilities",
         "stateless.listen",
         "stateless.listen-filter",
@@ -115,6 +116,8 @@ fn a_command_that_cannot_start_is_an_error_not_a_report() {
 #[test]
 fn a_listening_request_handled_wrongly_is_caught() {
     let report = run("mislistens");
+    // It answers an opening exchange that names the stateless revision.
+    assert_eq!(verdict(&report, "stateless.no-initialize"), Verdict::Warn);
     // It serves a request that does not say what its client can do.
     assert_eq!(
         verdict(&report, "stateless.client-capabilities"),

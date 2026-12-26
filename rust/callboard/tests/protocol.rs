@@ -794,3 +794,28 @@ fn a_stateless_request_must_say_what_its_client_can_do() {
     // A session's request has no such metadata and needs none.
     assert!(ask(&server, &request(4, "tools/list", json!({})))["result"]["tools"].is_array());
 }
+
+#[test]
+fn the_stateless_revision_has_no_opening_exchange_to_answer() {
+    let server = example();
+    let meta = json!({
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        },
+        "protocolVersion": "2025-06-18",
+    });
+    let reply = ask(&server, &request(1, "initialize", meta.clone()));
+    assert_eq!(reply["error"]["code"], -32601);
+    assert_eq!(reply["error"]["data"]["supported"][0], "2026-07-28");
+    assert!(reply.get("result").is_none());
+    // Its notice is a notification like any other: never answered.
+    let notice = json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": meta });
+    assert!(server.handle_line(&notice.to_string()).is_none());
+    // A session's opening exchange is answered as it always was.
+    let hello = ask(
+        &server,
+        &request(2, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+}

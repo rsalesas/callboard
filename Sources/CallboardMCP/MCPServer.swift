@@ -128,6 +128,14 @@ public actor MCPServer {
     /// added to every result is added by the caller.
     private func answer(_ method: String, id: JSON, params: JSON, stateless: Bool) async -> JSON {
         switch method {
+        // The stateless revision has no opening exchange, so there
+        // `initialize` is a method that does not exist. The revisions that
+        // do exist are named, for a host with nothing else to go on.
+        case "initialize" where stateless:
+            return ["jsonrpc": "2.0", "id": id, "error": [
+                "code": -32601, "message": "method 'initialize' is not supported: this revision has no opening exchange",
+                "data": ["supported": .array((MCP_STATELESS_VERSIONS + MCP_PROTOCOL_VERSIONS).map(JSON.string))],
+            ]]
         case "initialize":   return await handleInitialize(id: id, params: params)
         case "server/discover": return await discover(id: id)
         case "ping" where !stateless: return reply(id: id, result: [:])
