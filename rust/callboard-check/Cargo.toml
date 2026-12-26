@@ -1,0 +1,25 @@
+[package]
+name = "callboard-check"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license-file = "../../LICENSE"
+description = "Starts a local MCP server and checks what it answers against the protocol and the kit's conventions"
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+# Only the fixture server used by the tests is built on the kit.
+callboard = { path = "../callboard" }
+
+[[bin]]
+name = "callboard-check"
+path = "src/main.rs"
+
+[[bin]]
+name = "fixture-server"
+path = "src/bin/fixture_server.rs"
+test = false
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,694 @@
+//! Starts a local MCP server over stdio and checks what it answers.
+//!
+//! A check is a `Fail` when the protocol says otherwise, and a `Warn` when
+//! only the kit's conventions do. Nothing here calls a tool that exists: the
+//! checker never changes what the server looks after.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const STATELESS: &str = "2026-07-28";
+const SESSIONED: &str = "2025-06-18";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    Warn,
+    Fail,
+    /// Not checked, because the server does not offer it.
+    Skip,
+}
+
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub check: &'static str,
+    pub verdict: Verdict,
+    pub detail: String,
+}
+
+pub struct Options {
+    /// The server's command line.
+    pub command: Vec<String>,
+    /// How long to wait for any one answer.
+    pub wait: Duration,
+    /// How long the server has to exit once its input closes.
+    pub patience: Duration,
+}
+
+#[derive(Default)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    fn add(&mut self, check: &'static str, verdict: Verdict, detail: impl Into<String>) {
+        self.findings.push(Finding {
+            check,
+            verdict,
+            detail: detail.into(),
+        });
+    }
+
+    fn expect(&mut self, check: &'static str, ok: bool, detail: impl Into<String>) {
+        let detail = detail.into();
+        self.add(
+            check,
+            if ok { Verdict::Pass } else { Verdict::Fail },
+            if ok { String::new() } else { detail },
+        );
+    }
+
+    fn prefer(&mut self, check: &'static str, ok: bool, detail: impl Into<String>) {
+        let detail = detail.into();
+        self.add(
+            check,
+            if ok { Verdict::Pass } else { Verdict::Warn },
+            if ok { String::new() } else { detail },
+        );
+    }
+
+    pub fn count(&self, verdict: Verdict) -> usize {
+        self.findings
+            .iter()
+            .filter(|finding| finding.verdict == verdict)
+            .count()
+    }
+
+    pub fn passed(&self) -> bool {
+        self.count(Verdict::Fail) == 0
+    }
+
+    pub fn to_json(&self) -> Value {
+        let findings: Vec<Value> = self
+            .findings
+            .iter()
+            .map(|f| {
+                let verdict = match f.verdict {
+                    Verdict::Pass => "pass",
+                    Verdict::Warn => "warn",
+                    Verdict::Fail => "fail",
+                    Verdict::Skip => "skip",
+                };
+                json!({ "check": f.check, "verdict": verdict, "detail": f.detail })
+            })
+            .collect();
+        json!({ "passed": self.passed(), "findings": findings })
+    }
+}
+
+/// One line the server wrote, or the end of its output.
+enum Line {
+    Json(Value),
+    NotJson(String),
+}
+
+struct Session {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: Receiver<Line>,
+    wait: Duration,
+    /// Lines on stdout that were not JSON: a server may write nothing else there.
+    stray: Vec<String>,
+    /// Requests the server sent us; they are not answers.
+    asked: usize,
+}
+
+impl Session {
+    fn start(options: &Options) -> Result<Self, String> {
+        let (program, arguments) = options.command.split_first().ok_or("no command given")?;
+        let mut child = Command::new(program)
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("could not start {program}: {error}"))?;
+        let output = child.stdout.take().ok_or("no stdout")?;
+        let (send, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let parsed = match serde_json::from_str::<Value>(&line) {
+                    Ok(value) => Line::Json(value),
+                    Err(_) => Line::NotJson(line),
+                };
+                if send.send(parsed).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            input: child.stdin.take(),
+            child,
+            lines,
+            wait: options.wait,
+            stray: Vec::new(),
+            asked: 0,
+        })
+    }
+
+    fn send(&mut self, line: &str) {
+        if let Some(input) = self.input.as_mut() {
+            let _ = writeln!(input, "{line}");
+            let _ = input.flush();
+        }
+    }
+
+    /// The next answer: a message with a result or an error. Notifications
+    /// and the server's own requests are passed over.
+    fn answer(&mut self, wait: Duration) -> Option<Value> {
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.checked_duration_since(Instant::now())?;
+            match self.lines.recv_timeout(left) {
+                Ok(Line::Json(value)) => {
+                    if value.get("method").is_some() {
+                        self.asked += usize::from(value.get("id").is_some());
+                        continue;
+                    }
+                    return Some(value);
+                }
+                Ok(Line::NotJson(line)) => self.stray.push(line),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    fn ask(&mut self, id: i64, method: &str, params: Value) -> Option<Value> {
+        self.send(
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string(),
+        );
+        let wait = self.wait;
+        loop {
+            let answer = self.answer(wait)?;
+            if answer.get("id") == Some(&json!(id)) {
+                return Some(answer);
+            }
+        }
+    }
+
+    /// Closes the server's input and says whether it exited in time.
+    fn close(mut self, patience: Duration) -> (bool, Vec<String>) {
+        drop(self.input.take());
+        let until = Instant::now() + patience;
+        let exited = loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(20)),
+                _ => break false,
+            }
+        };
+        if !exited {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        while let Ok(line) = self.lines.try_recv() {
+            if let Line::NotJson(line) = line {
+                self.stray.push(line);
+            }
+        }
+        (exited, self.stray)
+    }
+}
+
+fn code(answer: Option<&Value>) -> Option<i64> {
+    answer?.get("error")?.get("code")?.as_i64()
+}
+
+fn describe(answer: Option<&Value>) -> String {
+    match answer {
+        None => "no answer".to_owned(),
+        Some(value) => {
+            let text = value.to_string();
+            match text.char_indices().nth(200) {
+                Some((cut, _)) => format!("{}…", &text[..cut]),
+                None => text,
+            }
+        }
+    }
+}
+
+/// Runs every check against a server started from `options.command`.
+pub fn check(options: &Options) -> Result<Report, String> {
+    let mut report = Report::default();
+    sessioned(options, &mut report)?;
+    stateless(options, &mut report)?;
+    Ok(report)
+}
+
+fn sessioned(options: &Options, report: &mut Report) -> Result<(), String> {
+    let mut session = Session::start(options)?;
+
+    let hello = session.ask(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": SESSIONED,
+            "capabilities": {},
+            "clientInfo": { "name": "callboard-check", "version": env!("CARGO_PKG_VERSION") },
+        }),
+    );
+    let result = hello
+        .as_ref()
+        .and_then(|answer| answer.get("result"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    report.expect(
+        "initialize.answers",
+        result.is_object(),
+        describe(hello.as_ref()),
+    );
+    if !result.is_object() {
+        // Nothing else can be judged of a server that does not shake hands.
+        session.close(options.patience);
+        return Ok(());
+    }
+    report.expect(
+        "initialize.revision",
+        result["protocolVersion"] == SESSIONED,
+        format!("asked for {SESSIONED}, got {}", result["protocolVersion"]),
+    );
+    report.expect(
+        "initialize.server-info",
+        result["serverInfo"]["name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+            && result["serverInfo"]["version"].is_string(),
+        "serverInfo needs a name and a version",
+    );
+    let capabilities = result["capabilities"].clone();
+    report.expect(
+        "initialize.capabilities",
+        capabilities.is_object(),
+        "capabilities is not an object",
+    );
+    report.prefer(
+        "initialize.instructions",
+        result["instructions"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty()),
+        "no instructions: a host is told nothing before it uses the tools",
+    );
+
+    session.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+
+    let ping = session.ask(2, "ping", json!({}));
+    report.expect(
+        "ping",
+        ping.as_ref()
+            .and_then(|a| a.get("result"))
+            .is_some_and(Value::is_object),
+        describe(ping.as_ref()),
+    );
+
+    let unknown = session.ask(3, "callboard/no-such-method", json!({}));
+    report.expect(
+        "unknown-method",
+        code(unknown.as_ref()) == Some(-32601),
+        describe(unknown.as_ref()),
+    );
+
+    // A notification is never answered, known or not.
+    session
+        .send(&json!({ "jsonrpc": "2.0", "method": "notifications/callboard-check" }).to_string());
+    session.send(&json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }).to_string());
+    let wait = session.wait;
+    let after = session.answer(wait);
+    let answered_ping = after
+        .as_ref()
+        .is_some_and(|a| a.get("id") == Some(&json!(4)));
+    report.expect(
+        "notification.unanswered",
+        answered_ping,
+        format!(
+            "the next thing said should answer the ping that followed: {}",
+            describe(after.as_ref())
+        ),
+    );
+    if !answered_ping {
+        // Take the ping's own answer off the line before going on.
+        let _ = session.answer(wait);
+    }
+
+    session.send("{ this is not json");
+    let parse = session.answer(wait);
+    report.expect(
+        "parse-error",
+        code(parse.as_ref()) == Some(-32700) && parse.as_ref().is_some_and(|a| a["id"].is_null()),
+        describe(parse.as_ref()),
+    );
+
+    session.send(&json!([{ "jsonrpc": "2.0", "id": 5, "method": "ping" }]).to_string());
+    let batch = session.answer(wait);
+    report.prefer(
+        "batch.refused",
+        code(batch.as_ref()) == Some(-32600),
+        format!(
+            "a batch should be refused with -32600: {}",
+            describe(batch.as_ref())
+        ),
+    );
+
+    let listed = session.ask(6, "tools/list", json!({}));
+    let tools = listed
+        .as_ref()
+        .and_then(|a| a.get("result"))
+        .and_then(|r| r.get("tools"))
+        .and_then(Value::as_array)
+        .cloned();
+    if capabilities.get("tools").is_none() {
+        report.add(
+            "tools.listed",
+            Verdict::Skip,
+            "the server declares no tools",
+        );
+    } else {
+        report.expect("tools.listed", tools.is_some(), describe(listed.as_ref()));
+    }
+    if let Some(tools) = &tools {
+        tool_checks(tools, report);
+
+        let missing = session.ask(
+            7,
+            "tools/call",
+            json!({ "name": "callboard_check_no_such_tool", "arguments": {} }),
+        );
+        report.expect(
+            "tools.unknown-tool",
+            code(missing.as_ref()) == Some(-32602),
+            format!(
+                "an unknown tool is the protocol error -32602: {}",
+                describe(missing.as_ref())
+            ),
+        );
+        let nameless = session.ask(8, "tools/call", json!({ "arguments": {} }));
+        report.expect(
+            "tools.nameless-call",
+            code(nameless.as_ref()) == Some(-32602),
+            describe(nameless.as_ref()),
+        );
+    }
+
+    for (capability, method, key) in [
+        ("resources", "resources/list", "resources"),
+        ("prompts", "prompts/list", "prompts"),
+    ] {
+        let check: &'static str = if capability == "resources" {
+            "resources.listed"
+        } else {
+            "prompts.listed"
+        };
+        let answer = session.ask(9, method, json!({}));
+        if capabilities.get(capability).is_some() {
+            report.expect(
+                check,
+                answer
+                    .as_ref()
+                    .and_then(|a| a.get("result"))
+                    .and_then(|r| r.get(key))
+                    .is_some_and(Value::is_array),
+                describe(answer.as_ref()),
+            );
+        } else {
+            // Not declared, so not served: -32601, not an empty list.
+            report.prefer(
+                check,
+                code(answer.as_ref()) == Some(-32601),
+                format!("{capability} is not declared but {method} is answered"),
+            );
+        }
+    }
+    if capabilities.get("resources").is_some() {
+        let read = session.ask(
+            10,
+            "resources/read",
+            json!({ "uri": "callboard-check://no-such-resource" }),
+        );
+        report.expect(
+            "resources.unknown",
+            read.as_ref().is_some_and(|a| a.get("error").is_some()),
+            format!(
+                "an unknown resource is an error: {}",
+                describe(read.as_ref())
+            ),
+        );
+    }
+
+    // Still alive after all that.
+    let alive = session.ask(11, "ping", json!({}));
+    report.expect(
+        "survives",
+        alive.is_some(),
+        "the server stopped answering during the checks",
+    );
+
+    let asked = session.asked;
+    let (exited, stray) = session.close(options.patience);
+    report.expect(
+        "exits-on-close",
+        exited,
+        format!(
+            "still running {} s after its input closed",
+            options.patience.as_secs_f32()
+        ),
+    );
+    report.expect(
+        "stdout.only-json",
+        stray.is_empty(),
+        format!(
+            "{} line(s) on stdout were not JSON, the first: {}",
+            stray.len(),
+            stray.first().map_or("", String::as_str)
+        ),
+    );
+    report.prefer(
+        "unprompted-requests",
+        asked == 0,
+        format!("the server sent {asked} request(s) of its own"),
+    );
+    Ok(())
+}
+
+fn tool_checks(tools: &[Value], report: &mut Report) {
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    let well_named = |name: &&str| {
+        (1..=64).contains(&name.len())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    report.expect(
+        "tools.names",
+        names.len() == tools.len() && names.iter().all(well_named),
+        "every tool needs a name of 1 to 64 letters, digits, _ or -",
+    );
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    report.expect(
+        "tools.names-unique",
+        sorted.len() == names.len(),
+        "two tools share a name",
+    );
+
+    let undescribed: Vec<&str> = tools
+        .iter()
+        .filter(|tool| {
+            !tool["description"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        })
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    report.expect(
+        "tools.described",
+        undescribed.is_empty(),
+        format!("no description: {}", undescribed.join(", ")),
+    );
+
+    let shapeless: Vec<&str> = tools
+        .iter()
+        .filter(|tool| tool["inputSchema"]["type"] != "object")
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    report.expect(
+        "tools.input-schema",
+        shapeless.is_empty(),
+        format!(
+            "inputSchema is not an object schema: {}",
+            shapeless.join(", ")
+        ),
+    );
+
+    const HINTS: [&str; 4] = [
+        "readOnlyHint",
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint",
+    ];
+    let unhinted: Vec<&str> = tools
+        .iter()
+        .filter(|tool| {
+            !HINTS
+                .iter()
+                .all(|hint| tool["annotations"][hint].is_boolean())
+        })
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    report.prefer(
+        "tools.hints",
+        unhinted.is_empty(),
+        format!(
+            "not all four hints stated ({} of {}): {}",
+            unhinted.len(),
+            tools.len(),
+            unhinted.join(", ")
+        ),
+    );
+    let contradictory: Vec<&str> = tools
+        .iter()
+        .filter(|tool| {
+            tool["annotations"]["readOnlyHint"] == true
+                && tool["annotations"]["destructiveHint"] == true
+        })
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    report.expect(
+        "tools.hints-consistent",
+        contradictory.is_empty(),
+        format!(
+            "read-only and destructive at once: {}",
+            contradictory.join(", ")
+        ),
+    );
+
+    let untitled = tools
+        .iter()
+        .filter(|tool| !tool["title"].is_string() && !tool["annotations"]["title"].is_string())
+        .count();
+    report.prefer(
+        "tools.titled",
+        untitled == 0,
+        format!("{untitled} tool(s) have no title for a person to read"),
+    );
+
+    // One prefix, so a host with many servers can tell whose tool is whose.
+    let prefix = names
+        .first()
+        .and_then(|name| name.split_once('_'))
+        .map(|(prefix, _)| prefix);
+    let shared = names.len() < 2
+        || prefix.is_some_and(|prefix| {
+            names.iter().all(|name| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('_'))
+            })
+        });
+    report.prefer(
+        "tools.prefix",
+        shared,
+        "tool names do not share one prefix (product_…)",
+    );
+
+    let open: Vec<&str> = tools
+        .iter()
+        .filter(|tool| tool["inputSchema"]["additionalProperties"] != false)
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    report.prefer(
+        "tools.closed-schemas",
+        open.is_empty(),
+        format!(
+            "{} tool(s) accept properties their schema does not name: {}",
+            open.len(),
+            open.join(", ")
+        ),
+    );
+}
+
+/// The stateless revision: no handshake, the revision named on every request.
+fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
+    let mut session = Session::start(options)?;
+    let meta = |revision: &str| json!({ "_meta": { VERSION_KEY: revision } });
+
+    let discover = session.ask(1, "server/discover", json!({}));
+    let offered = discover
+        .as_ref()
+        .and_then(|a| a.get("result"))
+        .and_then(|r| r.get("supportedVersions"))
+        .and_then(Value::as_array)
+        .is_some_and(|versions| versions.iter().any(|v| v == STATELESS));
+    if !offered {
+        report.add(
+            "stateless.offered",
+            Verdict::Warn,
+            format!(
+                "revision {STATELESS} is not offered: {}",
+                describe(discover.as_ref())
+            ),
+        );
+        session.close(options.patience);
+        return Ok(());
+    }
+    report.add("stateless.offered", Verdict::Pass, "");
+
+    let ping = session.ask(2, "ping", meta(STATELESS));
+    report.expect(
+        "stateless.ping",
+        ping.as_ref()
+            .and_then(|a| a.get("result"))
+            .is_some_and(Value::is_object),
+        describe(ping.as_ref()),
+    );
+    let listed = session.ask(3, "tools/list", meta(STATELESS));
+    report.expect(
+        "stateless.tools-list",
+        listed
+            .as_ref()
+            .and_then(|a| a.get("result"))
+            .and_then(|r| r.get("tools"))
+            .is_some_and(Value::is_array),
+        describe(listed.as_ref()),
+    );
+    let refused = session.ask(4, "ping", meta("1999-01-01"));
+    report.expect(
+        "stateless.unsupported-revision",
+        code(refused.as_ref()) == Some(-32022)
+            && refused
+                .as_ref()
+                .is_some_and(|a| a["error"]["data"]["supported"].is_array()),
+        format!(
+            "an unsupported revision is -32022 with the supported ones: {}",
+            describe(refused.as_ref())
+        ),
+    );
+    let mut call = meta(STATELESS);
+    call["name"] = json!("callboard_check_no_such_tool");
+    call["arguments"] = json!({});
+    let missing = session.ask(5, "tools/call", call);
+    report.expect(
+        "stateless.unknown-tool",
+        code(missing.as_ref()) == Some(-32602),
+        describe(missing.as_ref()),
+    );
+
+    let (exited, _) = session.close(options.patience);
+    report.expect(
+        "stateless.exits-on-close",
+        exited,
+        "still running after its input closed",
+    );
+    Ok(())
+}
