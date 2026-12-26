@@ -3,65 +3,11 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, PipeWriter, Write};
-use std::sync::mpsc::{self, Receiver};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use callboard::{Calls, Server, Value, json};
-use common::{call, parse, request, scratch, server};
-
-struct Host {
-    to_server: Option<PipeWriter>,
-    replies: Receiver<Value>,
-    served: Option<JoinHandle<std::io::Result<()>>>,
-}
-
-impl Host {
-    fn launch(server: Server) -> Self {
-        let (server_in, to_server) = std::io::pipe().unwrap();
-        let (from_server, server_out) = std::io::pipe().unwrap();
-        let served = thread::spawn(move || server.serve(server_in, server_out));
-        let (found, replies) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(from_server).lines().map_while(Result::ok) {
-                // Nothing but protocol on the output: every line must parse.
-                if found.send(parse(&line)).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            to_server: Some(to_server),
-            replies,
-            served: Some(served),
-        }
-    }
-
-    fn send(&mut self, line: &str) {
-        let pipe = self.to_server.as_mut().unwrap();
-        pipe.write_all(line.as_bytes()).unwrap();
-        pipe.write_all(b"\n").unwrap();
-    }
-
-    fn next(&self) -> Value {
-        self.replies
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a reply within ten seconds")
-    }
-
-    fn nothing_for(&self, wait: Duration) -> bool {
-        self.replies.recv_timeout(wait).is_err()
-    }
-
-    /// Closes input and waits for the server to return.
-    fn hang_up(&mut self) -> Duration {
-        let started = Instant::now();
-        drop(self.to_server.take());
-        self.served.take().unwrap().join().unwrap().unwrap();
-        started.elapsed()
-    }
-}
+use callboard::{Calls, Value, json};
+use common::{Host, call, request, scratch, server};
 
 #[test]
 fn ping_is_answered_while_a_call_runs() {
@@ -173,4 +119,65 @@ fn in_turn_no_tool_starts_beside_one_that_outlived_its_deadline() {
     host.send(&call(3, "example_echo", json!({ "text": "later" })));
     assert_eq!(host.next()["result"]["structuredContent"]["text"], "later");
     host.hang_up();
+}
+
+#[test]
+fn a_change_is_announced_on_the_subscriptions_that_asked_for_it() {
+    let mut server = server(&scratch("listening"));
+    let updates = server.updates();
+    let mut host = Host::launch(server);
+    let listen = |id: i64, uris: Value| {
+        request(
+            id,
+            "subscriptions/listen",
+            json!({
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
+                "notifications": { "resourceSubscriptions": uris },
+            }),
+        )
+    };
+    let subscription = |message: &Value| {
+        message["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"].clone()
+    };
+
+    // A change nobody is listening for is not kept for whoever listens next.
+    updates.resource_updated("example://notes");
+    host.send(&listen(1, json!(["example://notes"])));
+    let ack = host.next();
+    assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
+    assert_eq!(subscription(&ack), 1);
+    assert!(host.nothing_for(Duration::from_millis(100)));
+    host.send(&listen(2, json!(["example://notes", "example://other"])));
+    assert_eq!(subscription(&host.next()), 2);
+
+    // A resource both asked about is announced to each, under its own id.
+    updates.resource_updated("example://notes");
+    let (first, second) = (host.next(), host.next());
+    for message in [&first, &second] {
+        assert_eq!(message["method"], "notifications/resources/updated");
+        assert_eq!(message["params"]["uri"], "example://notes");
+        assert!(message.get("id").is_none());
+    }
+    assert_eq!(subscription(&first), 1);
+    assert_eq!(subscription(&second), 2);
+
+    // One only the second asked about goes to the second alone, and one
+    // nobody asked about goes nowhere.
+    updates.resource_updated("example://other");
+    assert_eq!(subscription(&host.next()), 2);
+    updates.resource_updated("example://unwatched");
+    assert!(host.nothing_for(Duration::from_millis(100)));
+
+    // Cancelling the request ends its subscription, with no reply; the
+    // other goes on, and so does everything else.
+    host.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1 } }).to_string());
+    host.send(&request(3, "tools/list", json!({})));
+    assert_eq!(host.next()["id"], 3);
+    updates.resource_updated("example://notes");
+    assert_eq!(subscription(&host.next()), 2);
+    assert!(host.nothing_for(Duration::from_millis(100)));
+
+    // The handle outlives the server without holding its output open.
+    host.hang_up();
+    updates.resource_updated("example://notes");
 }

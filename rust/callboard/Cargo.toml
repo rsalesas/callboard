@@ -9,7 +9,12 @@ publish = false
 
 [dependencies]
 # Keys kept in the order a tool wrote them: an Envelope reaches the host as written.
+# Only for `Args::parse`: a tool that has its arguments as a type reads them as one.
+serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 
 [lints.rust]
 unsafe_code = "forbid"

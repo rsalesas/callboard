@@ -41,6 +41,144 @@ private struct Session {
     }
 }
 
+/// An engine whose one tool takes as long as it is told to, and says
+/// whether it was stopped.
+private actor SlowEngine: EngineClient {
+    private(set) var started = 0
+    private(set) var stopped = 0
+    private(set) var finished = 0
+    /// Calls inside the engine at this moment, and the most there ever were.
+    private var inside = 0
+    private(set) var most = 0
+
+    func catalogue() -> JSON {
+        ["server": ["name": "example", "version": "1"], "instructions": "",
+         "tools": [["name": "wait", "description": "Waits.", "inputSchema": ["type": "object"]]],
+         "resources": [], "prompts": []]
+    }
+
+    func call(name: String, arguments: JSON) async -> JSON {
+        started += 1
+        inside += 1
+        most = max(most, inside)
+        defer { inside -= 1 }
+        do {
+            try await Task.sleep(for: .milliseconds(Int(arguments["ms"]?.numberValue ?? 0)))
+        } catch {
+            stopped += 1
+            return ["ok": false, "code": "E_TIMEOUT", "error": "stopped"]
+        }
+        finished += 1
+        return ["ok": true]
+    }
+
+    func read(uri: String) throws -> JSON { throw EngineError("no resource") }
+    func prompt(name: String, arguments: JSON) throws -> JSON { throw EngineError("no prompt") }
+    func drainUpdates() -> [String] { [] }
+}
+
+private func wait(_ id: Int, ms: Int) -> String {
+    request(id, "tools/call", ["name": "wait", "arguments": ["ms": .number(Double(ms))]]) + "\n"
+}
+
+@Suite("the stdio loop while a call runs")
+struct OutOfTurnTests {
+    @Test("ping is answered while a call runs, and everything else waits its turn behind it")
+    func pingOvertakes() async throws {
+        let engine = SlowEngine()
+        let session = Session()
+        session.send(request(1, "initialize", ["protocolVersion": "2025-06-18"]) + "\n"
+            + wait(2, ms: 300)
+            + request(3, "tools/list") + "\n"
+            + request(4, "ping") + "\n"
+            + wait(5, ms: 1))
+        session.hangUp()
+        await session.transport().run(MCPServer(engine: engine))
+
+        let ids = try session.transcript().map { $0["id"]?.numberValue }
+        // The ping overtook the call; the listing and the second call,
+        // which arrived before the ping, did not.
+        #expect(ids == [1, 4, 2, 3, 5])
+        // One call at a time: the engine was never asked two things at once.
+        #expect(await engine.most == 1)
+        #expect(await engine.finished == 2)
+    }
+
+    @Test("a cancelled call is told to stop and is not answered, running or still waiting")
+    func cancelled() async throws {
+        let engine = SlowEngine()
+        let session = Session()
+        let cancel = { (id: Int) in
+            (["jsonrpc": "2.0", "method": "notifications/cancelled",
+              "params": ["requestId": .number(Double(id))]] as JSON).stringified() + "\n"
+        }
+        // The first is cancelled while it runs, the second while it waits
+        // behind the first; the third is left alone.
+        session.send(wait(1, ms: 30_000) + wait(2, ms: 30_000) + wait(3, ms: 1))
+        let transport = session.transport()
+        let began = ContinuousClock.now
+        let serving = Task { await transport.run(MCPServer(engine: engine)) }
+        while await engine.started < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        session.send(cancel(2) + cancel(1) + request(4, "ping") + "\n")
+        session.hangUp()
+        await serving.value
+        #expect(ContinuousClock.now - began < .seconds(5))
+
+        let ids = try session.transcript().map { $0["id"]?.numberValue }
+        #expect(ids.sorted { ($0 ?? 0) < ($1 ?? 0) } == [3, 4])
+        #expect(await engine.started == 2, "the call cancelled while it waited never began")
+        #expect(await engine.stopped == 1)
+        #expect(await engine.finished == 1)
+    }
+
+    @Test("a server that took a connection over answers what was held before it reads anything")
+    func resumedOverThePipe() async throws {
+        let first = MCPServer(engine: FakeEngine())
+        _ = await first.handle(line: request(1, "initialize", ["protocolVersion": "2025-06-18"]))
+        await first.hold()
+        #expect(await first.handle(line: request(7, "ping")) == nil)
+        let state = try #require(await first.handOver())
+
+        let session = Session()
+        session.send(request(8, "tools/list") + "\n")
+        session.hangUp()
+        await session.transport().run(MCPServer(engine: FakeEngine(), resuming: state))
+        let replies = try session.transcript()
+        // No initialize was sent on this pipe, and none was needed.
+        #expect(replies.map { $0["id"]?.numberValue } == [7, 8])
+        #expect(replies[1]["result"]?["tools"]?.arrayValue != nil)
+    }
+
+    @Test("a server that stops holding answers what it held, though the host says nothing more")
+    func releasedOverThePipe() async throws {
+        let server = MCPServer(engine: FakeEngine())
+        let session = Session()
+        let transport = session.transport(idleInterval: .seconds(3600))
+        let serving = Task { await transport.run(server) }
+        await server.hold()
+        session.send(request(1, "ping") + "\n" + wait(2, ms: 1))
+        while await server.handOver()?.held.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await server.release()
+        // Nothing else arrives; the replies must come all the same.
+        try await Task.sleep(for: .milliseconds(200))
+        session.hangUp()
+        await serving.value
+        #expect(try session.transcript().map { $0["id"]?.numberValue } == [1, 2])
+    }
+
+    @Test("a line that is not JSON is answered while a call runs, and the call is still answered")
+    func garbageMeanwhile() async throws {
+        let session = Session()
+        session.send(wait(1, ms: 200) + "{not json\n")
+        session.hangUp()
+        await session.transport().run(MCPServer(engine: SlowEngine()))
+        let replies = try session.transcript()
+        #expect(replies.count == 2)
+        #expect(replies[0]["error"]?["code"]?.numberValue == -32700)
+        #expect(replies[1]["id"]?.numberValue == 1)
+    }
+}
+
 @Suite("stdio transport")
 struct TransportTests {
     /// The session CI pipes into the binary (`.github/workflows/ci.yml`):
@@ -117,7 +255,9 @@ struct TransportTests {
         let serving = Task { await transport.run(MCPServer(engine: engine)) }
         // Both requests answered and flushed: the engine has been asked
         // what changed once for each (nothing, so far).
-        while await engine.drains < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        // Three: once after each reply, and once before the subscription
+        // was made, so that nothing from before it is the subscriber's.
+        while await engine.drains < 3 { try await Task.sleep(for: .milliseconds(5)) }
         await engine.changed("example://project")
         session.send(request(3, "ping") + "\n")
         session.hangUp()

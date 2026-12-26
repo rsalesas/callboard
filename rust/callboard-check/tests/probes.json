@@ -1,0 +1,45 @@
+{
+  "probes": [
+    {
+      "name": "echo says it back",
+      "params": { "name": "example_echo", "arguments": { "text": "hello" } },
+      "expect": { "result": { "isError": false, "structuredContent": { "ok": true, "text": "hello" } }, "text": "hello" }
+    },
+    {
+      "name": "a misspelt argument is refused",
+      "params": { "name": "example_echo", "arguments": { "texte": "hello" } },
+      "expect": { "result": { "isError": true, "structuredContent": { "ok": false, "code": "E_INVALID_ARGUMENTS" } } }
+    },
+    {
+      "name": "an absolute path is refused",
+      "params": { "name": "example_where", "arguments": { "file": "/etc/hosts" } },
+      "expect": { "result": { "isError": true, "structuredContent": { "code": "E_PATH_OUTSIDE_ROOT" } } }
+    },
+    {
+      "name": "a parent path is refused",
+      "params": { "name": "example_where", "arguments": { "file": "../outside.txt" } },
+      "expect": { "result": { "isError": true, "structuredContent": { "code": "E_PATH_OUTSIDE_ROOT" } } }
+    },
+    {
+      "name": "nothing counted yet",
+      "params": { "name": "example_count" },
+      "expect": { "result": { "structuredContent": { "count": 0 } } }
+    },
+    {
+      "name": "reading does not count",
+      "params": { "name": "example_count" },
+      "expect": { "result": { "structuredContent": { "count": 0 } } }
+    },
+    {
+      "name": "a call without a name is a protocol error",
+      "params": { "arguments": {} },
+      "expect": { "error": -32602 }
+    },
+    {
+      "name": "the tools are listed",
+      "method": "tools/list",
+      "expect": { "result": {} }
+    }
+  ],
+  "slow": { "name": "example_slow", "arguments": { "ms": 20000 } }
+}

@@ -1,0 +1,15 @@
+{
+  "probes": [
+    {
+      "name": "echo says it back",
+      "params": { "name": "example_echo", "arguments": { "text": "hello" } },
+      "expect": { "result": { "isError": false }, "text": "hello" }
+    },
+    {
+      "name": "a misspelt argument is refused",
+      "params": { "name": "example_echo", "arguments": { "texte": "hello" } },
+      "expect": { "result": { "isError": true }, "text": "E_INVALID_ARGUMENTS" }
+    }
+  ],
+  "slow": { "name": "example_slow", "arguments": { "ms": 20000 } }
+}

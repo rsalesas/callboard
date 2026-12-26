@@ -45,7 +45,7 @@ fn use_before_initialize_is_tolerated() {
 fn every_listed_tool_says_what_it_is() {
     let reply = ask(&example(), &request(1, "tools/list", json!({})));
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     for tool in tools {
         assert!(tool["name"].as_str().unwrap().starts_with("example_"));
         assert!(!tool["title"].as_str().unwrap().is_empty());
@@ -66,10 +66,10 @@ fn every_listed_tool_says_what_it_is() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"].get("$schema").is_none());
     }
-    assert_eq!(tools[2]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[3]["annotations"]["readOnlyHint"], false);
     // A path is published as a plain string.
     assert_eq!(
-        tools[5]["inputSchema"]["properties"]["file"],
+        tools[6]["inputSchema"]["properties"]["file"],
         json!({ "type": "string" })
     );
 }
@@ -215,7 +215,7 @@ fn a_notification_is_never_answered_and_never_does_work() {
 #[test]
 fn a_stateless_request_is_answered_without_an_opening_exchange() {
     let server = example();
-    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision } });
+    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision, "io.modelcontextprotocol/clientCapabilities": {} } });
 
     let reply = ask(&server, &request(1, "tools/list", meta("2026-07-28")));
     assert_eq!(reply["result"]["resultType"], "complete");
@@ -223,7 +223,7 @@ fn a_stateless_request_is_answered_without_an_opening_exchange() {
         reply["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
         "example"
     );
-    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 10);
 
     let reply = ask(&server, &request(2, "tools/list", meta("2031-01-01")));
     assert_eq!(reply["error"]["code"], -32022);
@@ -452,4 +452,370 @@ fn a_product_with_published_names_may_keep_them() {
     });
     let reply = ask(&Arc::new(server), &call(1, "list", json!({})));
     assert_eq!(reply["result"]["structuredContent"]["ok"], true);
+}
+
+#[test]
+fn a_given_schema_is_published_as_it_stands_and_the_type_does_the_checking() {
+    let server = example();
+    let listed = ask(&server, &request(1, "tools/list", json!({})));
+    let schema = &listed["result"]["tools"][0]["inputSchema"];
+    assert_eq!(listed["result"]["tools"][0]["name"], "example_sum");
+    assert!(
+        schema.get("$schema").is_none(),
+        "the dialect marker is not published"
+    );
+    assert_eq!(schema["required"], json!(["left", "right"]));
+
+    let reply = ask(
+        &server,
+        &call(2, "example_sum", json!({ "left": 2, "right": 3 })),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({ "ok": true, "sum": 5 })
+    );
+    let error = |arguments: Value| {
+        let reply = ask(&server, &call(3, "example_sum", arguments));
+        assert_eq!(
+            reply["result"]["structuredContent"]["code"],
+            "E_INVALID_ARGUMENTS"
+        );
+        reply["result"]["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(error(json!({ "left": 2 })), "arguments: missing \"right\"");
+    assert_eq!(
+        error(json!({ "left": 2, "right": 3, "x": 1 })),
+        "arguments: unknown property \"x\""
+    );
+    assert!(
+        error(json!({ "left": 2, "right": "3" })).starts_with("arguments: invalid type: string")
+    );
+}
+
+#[test]
+fn resources_are_listed_and_read_and_an_unknown_one_is_a_protocol_error() {
+    let server = example();
+    let hello = ask(&server, &request(1, "initialize", json!({})));
+    assert_eq!(
+        hello["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
+    let listed = ask(&server, &request(2, "resources/list", json!({})));
+    assert_eq!(listed["result"]["resources"][0]["uri"], "example://notes");
+    let read = ask(
+        &server,
+        &request(3, "resources/read", json!({ "uri": "example://notes" })),
+    );
+    assert_eq!(
+        read["result"]["contents"][0],
+        json!({ "uri": "example://notes", "mimeType": "text/markdown", "text": "# Notes" })
+    );
+    let unknown = ask(
+        &server,
+        &request(4, "resources/read", json!({ "uri": "example://nope" })),
+    );
+    assert_eq!(unknown["error"]["code"], -32602);
+    let broken = ask(
+        &server,
+        &request(5, "resources/read", json!({ "uri": "example://broken" })),
+    );
+    assert_eq!(broken["error"]["code"], -32603);
+    assert_eq!(broken["error"]["message"], "E_NOT_TODAY: Not today.");
+}
+
+#[test]
+fn a_prompt_is_listed_and_written_and_wants_its_required_arguments() {
+    let server = example();
+    let listed = ask(&server, &request(1, "prompts/list", json!({})));
+    assert_eq!(
+        listed["result"]["prompts"][0]["arguments"][0]["required"],
+        true
+    );
+    let got = ask(
+        &server,
+        &request(
+            2,
+            "prompts/get",
+            json!({ "name": "example_start", "arguments": { "note": "rain" } }),
+        ),
+    );
+    assert_eq!(
+        got["result"]["messages"][0]["content"]["text"],
+        "Begin with: rain"
+    );
+    assert_eq!(
+        ask(
+            &server,
+            &request(3, "prompts/get", json!({ "name": "example_start" }))
+        )["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        ask(
+            &server,
+            &request(4, "prompts/get", json!({ "name": "nope" }))
+        )["error"]["code"],
+        -32602
+    );
+}
+
+#[test]
+fn a_server_with_no_resources_or_prompts_does_not_claim_them() {
+    let server = Arc::new(Server::new(product()));
+    let hello = ask(&server, &request(1, "initialize", json!({})));
+    assert!(hello["result"]["capabilities"].get("resources").is_none());
+    assert!(hello["result"]["capabilities"].get("prompts").is_none());
+    assert_eq!(
+        ask(&server, &request(2, "resources/list", json!({})))["error"]["code"],
+        -32601
+    );
+    assert_eq!(
+        ask(&server, &request(3, "prompts/list", json!({})))["error"]["code"],
+        -32601
+    );
+}
+
+#[test]
+fn the_stateless_revision_has_no_ping_and_says_how_long_a_result_may_be_kept() {
+    let server = example();
+    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision, "io.modelcontextprotocol/clientCapabilities": {} } });
+    let ping = ask(&server, &request(1, "ping", meta("2026-07-28")));
+    assert_eq!(
+        ping["error"]["code"], -32601,
+        "ping was removed in 2026-07-28"
+    );
+    // Before that revision it is still answered.
+    assert_eq!(
+        ask(&server, &request(2, "ping", json!({})))["result"],
+        json!({})
+    );
+
+    let kept = |method: &str, extra: Value| {
+        let mut params = meta("2026-07-28");
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        let result = ask(&server, &request(3, method, params))["result"].clone();
+        assert_eq!(result["resultType"], "complete", "{method}");
+        (result["ttlMs"].clone(), result["cacheScope"].clone())
+    };
+    for method in [
+        "server/discover",
+        "tools/list",
+        "prompts/list",
+        "resources/templates/list",
+    ] {
+        assert_eq!(
+            kept(method, json!({})),
+            (json!(300_000), json!("private")),
+            "{method}"
+        );
+    }
+    // What can change between two calls is not to be kept.
+    assert_eq!(
+        kept("resources/list", json!({})),
+        (json!(0), json!("private"))
+    );
+    assert_eq!(
+        kept("resources/read", json!({ "uri": "example://notes" })),
+        (json!(0), json!("private"))
+    );
+    // A call and a prompt carry no caching hints at all.
+    let none = (Value::Null, Value::Null);
+    assert_eq!(
+        kept(
+            "tools/call",
+            json!({ "name": "example_sum", "arguments": { "left": 1, "right": 2 } })
+        ),
+        none
+    );
+    assert_eq!(
+        kept(
+            "prompts/get",
+            json!({ "name": "example_start", "arguments": { "note": "x" } })
+        ),
+        none
+    );
+}
+
+#[test]
+fn a_listening_request_is_acknowledged_with_what_the_server_will_send() {
+    let mut server = server(&scratch("listen"));
+    let updates = server.updates();
+    let server = Arc::new(server);
+    let listen = |id: Value, notifications: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "subscriptions/listen", "params": {
+            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
+            "notifications": notifications,
+        } })
+        .to_string()
+    };
+
+    // The first thing said of a subscription is its acknowledgement: a
+    // notification, not a result, carrying the request's id as the
+    // subscription's, and only the kinds this server will send.
+    let ack = ask(
+        &server,
+        &listen(
+            json!("listen-1"),
+            json!({ "toolsListChanged": true, "resourceSubscriptions": ["example://notes"] }),
+        ),
+    );
+    assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
+    assert!(ack.get("id").is_none() && ack.get("result").is_none());
+    assert_eq!(
+        ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        "listen-1"
+    );
+    // The tool list never changes while the server runs, so that kind is
+    // left out; the resource is one a product can announce.
+    assert_eq!(
+        ack["params"]["notifications"],
+        json!({ "resourceSubscriptions": ["example://notes"] })
+    );
+
+    // Asked for nothing it sends, it agrees to nothing, and says so.
+    let ack = ask(
+        &server,
+        &listen(json!(2), json!({ "promptsListChanged": true })),
+    );
+    assert_eq!(
+        ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        2
+    );
+    assert_eq!(ack["params"]["notifications"], json!({}));
+
+    // A listening request with no filter is the caller's mistake.
+    let bare = ask(
+        &server,
+        &request(
+            3,
+            "subscriptions/listen",
+            json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } }),
+        ),
+    );
+    assert_eq!(bare["error"]["code"], -32602);
+
+    // Before the stateless revision there is no such method.
+    let sessioned = ask(
+        &server,
+        &request(4, "subscriptions/listen", json!({ "notifications": {} })),
+    );
+    assert_eq!(sessioned["error"]["code"], -32601);
+
+    // With nobody attached to write to, announcing is harmless.
+    updates.resource_updated("example://notes");
+}
+
+#[test]
+fn only_a_server_that_can_announce_changes_says_it_can() {
+    let meta = json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } });
+    let subscribe = |server: &Arc<Server>| {
+        ask(server, &request(1, "server/discover", meta.clone()))["result"]["capabilities"]
+            ["resources"]["subscribe"]
+            .clone()
+    };
+    // A product that never took the handle cannot announce anything.
+    assert_eq!(subscribe(&example()), false);
+    let mut announcing = server(&scratch("announcing"));
+    let _updates = announcing.updates();
+    let announcing = Arc::new(announcing);
+    assert_eq!(subscribe(&announcing), true);
+    // A session has no listening request, so it is not promised one.
+    let hello = ask(&announcing, &request(2, "initialize", json!({})));
+    assert_eq!(
+        hello["result"]["capabilities"]["resources"]["subscribe"],
+        false
+    );
+    // Asked about resources it cannot announce, it agrees to none.
+    let ack = ask(
+        &example(),
+        &request(
+            3,
+            "subscriptions/listen",
+            json!({
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
+                "notifications": { "resourceSubscriptions": ["example://notes"] },
+            }),
+        ),
+    );
+    assert_eq!(ack["params"]["notifications"], json!({}));
+}
+
+#[test]
+fn a_stateless_request_must_say_what_its_client_can_do() {
+    let server = example();
+    let version = "io.modelcontextprotocol/protocolVersion";
+    let capabilities = "io.modelcontextprotocol/clientCapabilities";
+    // The revision requires the client's capabilities on every request, and
+    // exempts none: not discovery, and not a listening request.
+    for method in ["tools/list", "server/discover", "subscriptions/listen"] {
+        let reply = ask(
+            &server,
+            &request(
+                1,
+                method,
+                json!({ "_meta": { version: "2026-07-28" }, "notifications": {} }),
+            ),
+        );
+        assert_eq!(reply["error"]["code"], -32602, "{method}");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(capabilities),
+            "{method}"
+        );
+    }
+    // Capabilities that are not an object are not capabilities.
+    let reply = ask(
+        &server,
+        &request(
+            2,
+            "tools/list",
+            json!({ "_meta": { version: "2026-07-28", capabilities: true } }),
+        ),
+    );
+    assert_eq!(reply["error"]["code"], -32602);
+    // A revision the kit does not speak is still what is said first: the
+    // host must pick another before anything else about it matters.
+    let reply = ask(
+        &server,
+        &request(
+            3,
+            "tools/list",
+            json!({ "_meta": { version: "2031-01-01" } }),
+        ),
+    );
+    assert_eq!(reply["error"]["code"], -32022);
+    // A session's request has no such metadata and needs none.
+    assert!(ask(&server, &request(4, "tools/list", json!({})))["result"]["tools"].is_array());
+}
+
+#[test]
+fn the_stateless_revision_has_no_opening_exchange_to_answer() {
+    let server = example();
+    let meta = json!({
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        },
+        "protocolVersion": "2025-06-18",
+    });
+    let reply = ask(&server, &request(1, "initialize", meta.clone()));
+    assert_eq!(reply["error"]["code"], -32601);
+    assert_eq!(reply["error"]["data"]["supported"][0], "2026-07-28");
+    assert!(reply.get("result").is_none());
+    // Its notice is a notification like any other: never answered.
+    let notice = json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": meta });
+    assert!(server.handle_line(&notice.to_string()).is_none());
+    // A session's opening exchange is answered as it always was.
+    let hello = ask(
+        &server,
+        &request(2, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
 }

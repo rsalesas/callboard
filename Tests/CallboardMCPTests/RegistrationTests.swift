@@ -120,9 +120,11 @@ struct ProtocolTests {
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#))
         let result = try #require(initialize["result"])
         #expect(result["protocolVersion"]?.stringValue == "2025-06-18")
-        for capability in ["tools", "resources", "prompts", "logging"] {
+        for capability in ["tools", "resources", "prompts"] {
             #expect(result["capabilities"]?[capability] != nil, "missing capability \(capability)")
         }
+        // Nothing here ever sends a log message, so none is promised.
+        #expect(result["capabilities"]?["logging"] == nil)
         #expect(result["capabilities"]?["resources"]?["subscribe"] == true)
         #expect(result["instructions"]?.stringValue == "")
         #expect(result["serverInfo"]?["name"]?.stringValue == "example")
@@ -145,7 +147,7 @@ struct ProtocolTests {
         let server = MCPServer(engine: FakeEngine(ready: false))
         let reply = try #require(await server.handle(line:
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#))
-        #expect(reply["result"]?["protocolVersion"]?.stringValue == "2025-06-18")
+        #expect(reply["result"]?["protocolVersion"]?.stringValue == "2025-11-25")
     }
 
     @Test("agrees to an older version it knows, rather than insisting on the newest")
@@ -215,7 +217,7 @@ struct CatalogueTests {
         let server = await initialisedServer(FakeEngine())
 
         let tools = try #require(await server.handle(line: request(1, "tools/list"))?["result"]?["tools"]?.arrayValue)
-        #expect(tools.count == 1)
+        #expect(tools.count == 4)
         // MCP's three keys, in MCP's order; the engine's private one goes no
         // further than this.
         #expect(tools[0].objectValue?.keys == ["name", "description", "inputSchema"])

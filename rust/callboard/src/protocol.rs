@@ -10,13 +10,23 @@ pub const STATELESS_REVISIONS: [&str; 1] = ["2026-07-28"];
 
 /// Where a stateless request names its revision, under `params._meta`.
 pub(crate) const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+/// Where a stateless request says what its client can do; required beside
+/// the revision on every such request.
+pub(crate) const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 pub(crate) const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+/// Where a notification names the listening request it belongs to.
+pub(crate) const SUBSCRIPTION_KEY: &str = "io.modelcontextprotocol/subscriptionId";
 
 pub(crate) const PARSE_ERROR: i64 = -32700;
 pub(crate) const INVALID_REQUEST: i64 = -32600;
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) const INVALID_PARAMS: i64 = -32602;
+pub(crate) const INTERNAL_ERROR: i64 = -32603;
 pub(crate) const UNSUPPORTED_REVISION: i64 = -32022;
+/// A request refused because the server is holding all it can while its
+/// product hands over. The kit's own, from the range JSON-RPC leaves to
+/// implementations.
+pub(crate) const HANDING_OVER: i64 = -32000;
 
 pub(crate) fn result(id: &Value, value: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": value })

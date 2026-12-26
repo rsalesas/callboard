@@ -209,7 +209,7 @@ impl Tool {
     /// The shape of the arguments. Must be an object schema.
     pub fn input(mut self, schema: Schema) -> Self {
         assert!(
-            matches!(schema, Schema::Object { .. }),
+            matches!(schema, Schema::Object { .. } | Schema::Given { .. }),
             "tool {}: arguments are an object, so the input schema must be Schema::object()",
             self.name
         );
@@ -354,6 +354,22 @@ impl Args {
             None => Ok(None),
             Some(relative) => self.roots.confine(root, relative).map(Some),
         }
+    }
+
+    /// A path argument resolved inside the root called `root`, for a tool
+    /// whose schema was given and so cannot name the root itself.
+    pub fn path_in(&self, root: &str, key: &str) -> Result<Option<PathBuf>, Refusal> {
+        match self.str(key)? {
+            None => Ok(None),
+            Some(relative) => self.roots.confine(root, relative).map(Some),
+        }
+    }
+
+    /// All the arguments as a type of the product's own. A value the type
+    /// does not accept is the same refusal a schema check gives.
+    pub fn parse<T: serde::de::DeserializeOwned>(&self) -> Result<T, Refusal> {
+        serde_json::from_value(Value::Object(self.values.clone()))
+            .map_err(|error| Refusal::new(code::INVALID_ARGUMENTS, &format!("arguments: {error}")))
     }
 
     pub fn require_path(&self, key: &str) -> Result<PathBuf, Refusal> {
