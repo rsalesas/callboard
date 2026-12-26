@@ -64,6 +64,11 @@ pub struct Server {
     prompts: Vec<(Prompt, Writer)>,
 }
 
+/// How long a host may keep a listing that only changes with the build.
+const LISTING_TTL: Option<u64> = Some(300_000);
+/// A listing that can change between two calls is not kept at all.
+const CHANGING_TTL: Option<u64> = Some(0);
+
 /// What a job is to do.
 enum Work {
     Tool {
@@ -385,11 +390,11 @@ impl Server {
         }
         // A probe without a revision is answered in the stateless shape.
         let stateless = named.is_some() || method == "server/discover";
-        let finish = |value: Value, cacheable: bool| {
+        let finish = |value: Value, ttl_ms: Option<u64>| {
             Asked::Reply(rpc::result(
                 id,
                 if stateless {
-                    self.complete(value, cacheable)
+                    self.complete(value, ttl_ms)
                 } else {
                     value
                 },
@@ -406,7 +411,7 @@ impl Server {
                         "serverInfo": self.server_info(),
                         "instructions": self.instructions,
                     }),
-                    false,
+                    None,
                 )
             }
             "server/discover" => finish(
@@ -415,10 +420,11 @@ impl Server {
                     "capabilities": self.capabilities(),
                     "instructions": self.instructions,
                 }),
-                true,
+                LISTING_TTL,
             ),
-            "ping" => finish(json!({}), false),
-            "tools/list" => finish(json!({ "tools": self.tools_json() }), true),
+            // The stateless revision removed ping; it is answered only before it.
+            "ping" if !stateless => finish(json!({}), None),
+            "tools/list" => finish(json!({ "tools": self.tools_json() }), LISTING_TTL),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return Asked::Reply(rpc::error(
@@ -466,10 +472,10 @@ impl Server {
                     .map(|(list, _)| list())
                     .unwrap_or_default();
                 let listed: Vec<Value> = listed.iter().map(Resource::to_json).collect();
-                finish(json!({ "resources": listed }), false)
+                finish(json!({ "resources": listed }), CHANGING_TTL)
             }
             "resources/templates/list" if self.resources.is_some() => {
-                finish(json!({ "resourceTemplates": [] }), true)
+                finish(json!({ "resourceTemplates": [] }), LISTING_TTL)
             }
             "resources/read" if self.resources.is_some() => {
                 let Some(uri) = params.get("uri").and_then(Value::as_str) else {
@@ -495,7 +501,7 @@ impl Server {
                     .iter()
                     .map(|(prompt, _)| prompt.to_json())
                     .collect();
-                finish(json!({ "prompts": listed }), true)
+                finish(json!({ "prompts": listed }), LISTING_TTL)
             }
             "prompts/get" if !self.prompts.is_empty() => {
                 let name = params
@@ -546,9 +552,11 @@ impl Server {
         }
     }
 
-    /// A stateless result says it is complete and who answered. The fields
-    /// follow what the Swift adopters send for 2026-07-28 (SPEC S4 verifies).
-    fn complete(&self, value: Value, cacheable: bool) -> Value {
+    /// A stateless result says it is complete and who answered, and a
+    /// listing or a read says how long it may be kept (revision 2026-07-28:
+    /// `resultType` on every result; `ttlMs` and `cacheScope` on discover,
+    /// the listings and `resources/read`, and on nothing else).
+    fn complete(&self, value: Value, ttl_ms: Option<u64>) -> Value {
         let mut object = match value {
             Value::Object(object) => object,
             _ => Map::new(),
@@ -558,8 +566,8 @@ impl Server {
         if let Some(meta) = meta.as_object_mut() {
             meta.insert(SERVER_INFO_KEY.into(), self.server_info());
         }
-        if cacheable {
-            object.insert("ttlMs".into(), json!(300_000));
+        if let Some(ttl_ms) = ttl_ms {
+            object.insert("ttlMs".into(), json!(ttl_ms));
             object.insert("cacheScope".into(), json!("private"));
         }
         Value::Object(object)
@@ -571,14 +579,18 @@ impl Server {
     fn answer(&self, job: &Job, done: Done) -> Value {
         match done {
             Done::Tool(reply) => rpc::result(&job.id, self.tool_result(reply, job.stateless)),
-            Done::Plain(Ok(value)) => rpc::result(
-                &job.id,
-                if job.stateless {
-                    self.complete(value, false)
-                } else {
-                    value
-                },
-            ),
+            Done::Plain(Ok(value)) => {
+                // A read may be kept no time at all: what it reads can change.
+                let ttl = matches!(job.work, Work::Read { .. }).then_some(0);
+                rpc::result(
+                    &job.id,
+                    if job.stateless {
+                        self.complete(value, ttl)
+                    } else {
+                        value
+                    },
+                )
+            }
             Done::Plain(Err((code, message))) => rpc::error(&job.id, code, &message),
         }
     }
@@ -754,7 +766,7 @@ impl Server {
             "isError": is_error,
         });
         if stateless {
-            self.complete(result, false)
+            self.complete(result, None)
         } else {
             result
         }

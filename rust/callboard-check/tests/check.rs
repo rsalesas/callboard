@@ -35,7 +35,7 @@ fn a_server_built_on_the_kit_passes_with_nothing_to_warn_about() {
     assert!(trouble.is_empty(), "{trouble:#?}");
     assert!(report.passed());
     assert!(
-        report.count(Verdict::Pass) >= 25,
+        report.count(Verdict::Pass) >= 28,
         "{} checks passed",
         report.count(Verdict::Pass)
     );

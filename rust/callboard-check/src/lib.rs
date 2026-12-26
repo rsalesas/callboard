@@ -644,25 +644,54 @@ fn stateless(options: &Options, report: &mut Report) -> Result<(), String> {
     }
     report.add("stateless.offered", Verdict::Pass, "");
 
-    let ping = session.ask(2, "ping", meta(STATELESS));
+    let hints = |result: &Value| {
+        result["ttlMs"].as_u64().is_some()
+            && matches!(result["cacheScope"].as_str(), Some("public" | "private"))
+    };
+    let found = discover
+        .as_ref()
+        .map(|a| a["result"].clone())
+        .unwrap_or(Value::Null);
     report.expect(
-        "stateless.ping",
-        ping.as_ref()
-            .and_then(|a| a.get("result"))
-            .is_some_and(Value::is_object),
-        describe(ping.as_ref()),
+        "stateless.discover",
+        found["resultType"] == "complete" && found["capabilities"].is_object() && hints(&found),
+        format!(
+            "server/discover needs resultType, capabilities, ttlMs and cacheScope: {}",
+            describe(discover.as_ref())
+        ),
+    );
+    report.prefer(
+        "stateless.server-info",
+        found["_meta"]["io.modelcontextprotocol/serverInfo"]["name"].is_string(),
+        "results should say who answered, in _meta",
+    );
+
+    // This revision removed ping.
+    let ping = session.ask(2, "ping", meta(STATELESS));
+    report.prefer(
+        "stateless.no-ping",
+        code(ping.as_ref()) == Some(-32601),
+        format!(
+            "ping was removed in {STATELESS} and should not be answered: {}",
+            describe(ping.as_ref())
+        ),
     );
     let listed = session.ask(3, "tools/list", meta(STATELESS));
+    let listing = listed
+        .as_ref()
+        .map(|a| a["result"].clone())
+        .unwrap_or(Value::Null);
     report.expect(
         "stateless.tools-list",
-        listed
-            .as_ref()
-            .and_then(|a| a.get("result"))
-            .and_then(|r| r.get("tools"))
-            .is_some_and(Value::is_array),
+        listing["tools"].is_array(),
         describe(listed.as_ref()),
     );
-    let refused = session.ask(4, "ping", meta("1999-01-01"));
+    report.expect(
+        "stateless.caching-hints",
+        listing["resultType"] == "complete" && hints(&listing),
+        "a listing needs resultType \"complete\", ttlMs and cacheScope",
+    );
+    let refused = session.ask(4, "tools/list", meta("1999-01-01"));
     report.expect(
         "stateless.unsupported-revision",
         code(refused.as_ref()) == Some(-32022)

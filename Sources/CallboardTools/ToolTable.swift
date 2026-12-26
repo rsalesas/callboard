@@ -123,11 +123,23 @@ public struct ToolTable: Sendable {
     /// cancelled then, and also when the caller is; work that ignores
     /// cancellation is left to finish on its own and its value is dropped.
     private static func race(_ deadline: Duration, _ work: @escaping @Sendable () async -> JSON) async -> JSON? {
-        let slot = Mutex<CheckedContinuation<JSON?, Never>?>(nil)
+        // The work may finish before anyone is waiting for it, so the slot
+        // holds either the waiter or the value, whichever came first.
+        enum Slot {
+            case empty
+            case waiting(CheckedContinuation<JSON?, Never>)
+            case finished(JSON?)
+        }
+        let slot = Mutex(Slot.empty)
         let finish: @Sendable (JSON?) -> Void = { value in
-            slot.withLock { continuation in
-                continuation?.resume(returning: value)
-                continuation = nil
+            slot.withLock { state in
+                switch state {
+                case .empty: state = .finished(value)
+                case .waiting(let continuation):
+                    state = .finished(value)
+                    continuation.resume(returning: value)
+                case .finished: break
+                }
             }
         }
         let job = Task { finish(await work()) }
@@ -141,7 +153,13 @@ public struct ToolTable: Sendable {
         defer { timer.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                slot.withLock { $0 = continuation }
+                slot.withLock { state in
+                    if case .finished(let value) = state {
+                        continuation.resume(returning: value)
+                    } else {
+                        state = .waiting(continuation)
+                    }
+                }
             }
         } onCancel: {
             job.cancel()

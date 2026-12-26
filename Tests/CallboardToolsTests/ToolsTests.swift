@@ -117,7 +117,7 @@ struct CallTests {
 
     @Test("a tool nobody registered is not a refusal: there is no answer to give")
     func unknown() async {
-        #expect(await table().call("example_nope", arguments: [:]) == nil)
+        #expect(await table().call("example_nope", arguments: [:]) == JSON?.none)
     }
 
     @Test("a tool past its deadline is refused and told to stop")

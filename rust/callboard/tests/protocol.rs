@@ -577,3 +577,66 @@ fn a_server_with_no_resources_or_prompts_does_not_claim_them() {
         -32601
     );
 }
+
+#[test]
+fn the_stateless_revision_has_no_ping_and_says_how_long_a_result_may_be_kept() {
+    let server = example();
+    let meta = |revision: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": revision } });
+    let ping = ask(&server, &request(1, "ping", meta("2026-07-28")));
+    assert_eq!(
+        ping["error"]["code"], -32601,
+        "ping was removed in 2026-07-28"
+    );
+    // Before that revision it is still answered.
+    assert_eq!(
+        ask(&server, &request(2, "ping", json!({})))["result"],
+        json!({})
+    );
+
+    let kept = |method: &str, extra: Value| {
+        let mut params = meta("2026-07-28");
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        let result = ask(&server, &request(3, method, params))["result"].clone();
+        assert_eq!(result["resultType"], "complete", "{method}");
+        (result["ttlMs"].clone(), result["cacheScope"].clone())
+    };
+    for method in [
+        "server/discover",
+        "tools/list",
+        "prompts/list",
+        "resources/templates/list",
+    ] {
+        assert_eq!(
+            kept(method, json!({})),
+            (json!(300_000), json!("private")),
+            "{method}"
+        );
+    }
+    // What can change between two calls is not to be kept.
+    assert_eq!(
+        kept("resources/list", json!({})),
+        (json!(0), json!("private"))
+    );
+    assert_eq!(
+        kept("resources/read", json!({ "uri": "example://notes" })),
+        (json!(0), json!("private"))
+    );
+    // A call and a prompt carry no caching hints at all.
+    let none = (Value::Null, Value::Null);
+    assert_eq!(
+        kept(
+            "tools/call",
+            json!({ "name": "example_sum", "arguments": { "left": 1, "right": 2 } })
+        ),
+        none
+    );
+    assert_eq!(
+        kept(
+            "prompts/get",
+            json!({ "name": "example_start", "arguments": { "note": "x" } })
+        ),
+        none
+    );
+}

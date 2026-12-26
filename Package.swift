@@ -12,6 +12,10 @@ import PackageDescription
 //   CallboardMCP        MCP over stdio, a relay to a server over a socket,
 //                       and installation into hosts' configuration
 //
+//   CallboardBridge     the helper a host launches for a product whose engine
+//                       lives in an app: who may connect, the handshake, the
+//                       relay, and starting the app
+//
 // No product logic: every name, path and environment variable a product
 // needs comes from the `Product` value it passes in.
 
@@ -25,6 +29,7 @@ let package = Package(
         .library(name: "CallboardTransport", targets: ["CallboardTransport"]),
         .library(name: "CallboardTools", targets: ["CallboardTools"]),
         .library(name: "CallboardMCP", targets: ["CallboardMCP"]),
+        .library(name: "CallboardBridge", targets: ["CallboardBridge"]),
     ],
     targets: [
         .target(name: "CallboardJSON", swiftSettings: swift6),
@@ -36,6 +41,9 @@ let package = Package(
         .testTarget(name: "CallboardJSONTests", dependencies: ["CallboardJSON"], swiftSettings: swift6),
         .testTarget(name: "CallboardTransportTests",
                     dependencies: ["CallboardTransport", "CallboardMCP", "CallboardJSON"], swiftSettings: swift6),
+        .target(name: "CallboardBridge", dependencies: ["CallboardTransport", "CallboardJSON"], swiftSettings: swift6),
+        .testTarget(name: "CallboardBridgeTests",
+                    dependencies: ["CallboardBridge", "CallboardTransport", "CallboardJSON"], swiftSettings: swift6),
         .testTarget(name: "CallboardToolsTests",
                     dependencies: ["CallboardTools", "CallboardMCP", "CallboardJSON"], swiftSettings: swift6),
         .testTarget(name: "CallboardMCPTests",
