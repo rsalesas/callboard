@@ -123,7 +123,7 @@
     </p>
     <dl class="meta-row">
       <div><dt>Started</dt><dd>2026-12-23</dd></div>
-      <div><dt>Last entry</dt><dd>2026-12-23</dd></div>
+      <div><dt>Last entry</dt><dd>2026-12-26</dd></div>
       <div><dt>Authors</dt><dd>The maintainer · Claude</dd></div>
       <div><dt>Feeds</dt><dd><a href="SPEC.html">SPEC.html</a> decisions</dd></div>
     </dl>
@@ -298,6 +298,10 @@
   <table>
     <thead><tr><th>Checked</th><th>Question</th><th>Finding</th><th>Source</th></tr></thead>
     <tbody>
+      <tr><td class="num">2026-12-26</td><td>Does the stateless revision still have <code>ping</code>?</td><td>No. It removes <code>ping</code>, <code>logging/setLevel</code> and the roots list-changed notice, along with the opening exchange and resource subscriptions, which move to a listening request. No replacement for <code>ping</code> is named.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">2026-07-28 changelog</a></td></tr>
+      <tr><td class="num">2026-12-26</td><td>What must a stateless result carry?</td><td>A result type on every result. A lifetime in milliseconds (zero or more) and a scope, public or private, on complete results of discovery, the three listings, the template listing and a resource read; a tool call is not in that list. Naming the server in the result's metadata is a should, not a must.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/index">basic</a> · <a href="https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching">caching</a> · <a href="https://modelcontextprotocol.io/specification/2026-07-28/server/discover">discover</a></td></tr>
+      <tr><td class="num">2026-12-26</td><td>What does an unknown tool get in the stateless revision?</td><td>The protocol error −32602, as in earlier revisions, and not a tool result with the error mark.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">tools</a></td></tr>
+      <tr><td class="num">2026-12-26</td><td>Do batches and the cancellation notice survive in the stateless revision?</td><td>Not established: the pages read say nothing of either. The transport and cancellation pages were not read.</td><td>—</td></tr>
       <tr><td class="num">2026-12-23</td><td>What is the current protocol revision?</td><td>2026-07-28, stable. Earlier stable revisions: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05.</td><td><a href="https://modelcontextprotocol.io/specification/versioning">Specification, versioning</a> · <a href="https://github.com/modelcontextprotocol/modelcontextprotocol/releases">releases</a></td></tr>
       <tr><td class="num">2026-12-23</td><td>What does 2026-07-28 change for a server?</td><td>It is stateless: the opening exchange and protocol-level sessions are removed. Servers must implement <code>server/discover</code>. Every request carries metadata naming its revision and client capabilities, and should name the client. An unsupported revision is refused with error −32022 listing those supported.</td><td><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">2026-07-28 changelog</a> · <a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning">versioning</a></td></tr>
       <tr><td class="num">2026-12-23</td><td>Which revisions have batches?</td><td>Added in 2025-03-26; removed in 2025-06-18. So exactly one revision defines them.</td><td><a href="https://modelcontextprotocol.io/specification/2025-03-26/changelog">2025-03-26 changelog</a> · <a href="https://modelcontextprotocol.io/specification/2025-06-18/changelog">2025-06-18 changelog</a></td></tr>
@@ -365,6 +369,15 @@
 <section id="b10">
   <h2 class="sec"><span class="n">Section 10</span>Conversation log</h2>
   <p class="lede">Newest first. One entry per conversation that moved something; what was said, what changed, what is still open because of it.</p>
+
+  <div class="entry">
+    <div class="when">2026-12-26 · the maintainer and Claude · the libraries built</div>
+    <h4>Three libraries, and a correction the Checker forced</h4>
+    <p><strong>Said.</strong> "OK let's do this in steps, let's fix all the defects, then build all the libraries we will need."</p>
+    <p><strong>Found.</strong> Writing the Checker meant reading the stateless revision page by page instead of copying what an adopter sends. The spec was wrong about <code>ping</code>, which that revision removed, and silent on which results must say how long they may be kept (§6). Run against a Server on neither kit, the Checker's first report was one protocol breach and seven warnings, which is the list S3 asks for. A plain <code>nil</code> where an optional JSON value is expected is read as JSON null in the Swift value type; it cost one wrong test and is worth knowing.</p>
+    <p><strong>Changed.</strong> Spec 0.4: the Swift tool and bridge modules and the Checker exist as first versions, each with a list of what it lacks; the crate serves resources and prompts and accepts a Schema a product already has; §5.1 and §5.2 corrected. In the Swift protocol layer, a Tool's title and Hints now reach the Host, an unknown tool is a protocol error, and the logging capability is no longer claimed.</p>
+    <p><strong>Open because of it.</strong> Q4 is half-answered in practice: a given Schema is accepted but only lightly checked, which is weaker than P4 asks. The Peer policy has not met a signed build. Whether batches and the cancellation notice exist in the stateless revision is not established. No adopter has moved onto the new modules yet.</p>
+  </div>
 
   <div class="entry">
     <div class="when">2026-12-23 · the maintainer and Claude · the first Server moved</div>

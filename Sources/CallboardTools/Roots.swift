@@ -1,4 +1,4 @@
-// Path confinement (SPEC §6.4): a path argument names a file inside a root
+// Path confinement (SPEC §6.4, §9.3): a path argument names a file inside a root
 // the product chose, and nothing a caller writes can name one outside it —
 // not by `..`, not by an absolute path, and not through a symbolic link.
 
