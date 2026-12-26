@@ -48,5 +48,10 @@ let package = Package(
                     dependencies: ["CallboardTools", "CallboardMCP", "CallboardJSON"], swiftSettings: swift6),
         .testTarget(name: "CallboardMCPTests",
                     dependencies: ["CallboardMCP", "CallboardTransport", "CallboardJSON"], swiftSettings: swift6),
+
+        // Not a product: a server on the kit alone, for the Checker to start.
+        .executableTarget(name: "callboard-example-server",
+                          dependencies: ["CallboardMCP", "CallboardTools", "CallboardJSON"],
+                          path: "Tests/ExampleServer", swiftSettings: swift6),
     ]
 )

@@ -20,6 +20,10 @@ import CallboardTransport
 /// The protocol versions this server will agree to, preferred first.
 public let MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
+/// The protocol versions with no opening exchange: a request names its own,
+/// under `params._meta`, and is answered without a session (SPEC §5.1).
+public let MCP_STATELESS_VERSIONS = ["2026-07-28"]
+
 /// stdout carries protocol traffic and nothing else. Anything a person might
 /// want to read goes to stderr, and only when asked for: a host shows a
 /// server's stderr as that server misbehaving. See `Diagnostics`.

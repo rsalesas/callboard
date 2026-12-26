@@ -81,26 +81,119 @@ public actor MCPServer {
             return nil
         }
 
+        // Mode is read from the request (§5.1): one that names a revision
+        // in its metadata is answered statelessly, with no session and no
+        // opening exchange; anything else is answered as it always was. A
+        // revision this server does not speak is refused with the ones it
+        // does, so a host can pick one and ask again.
+        let named = params["_meta"]?[Self.versionKey]?.stringValue
+        if let named, !MCP_STATELESS_VERSIONS.contains(named) {
+            return ["jsonrpc": "2.0", "id": id, "error": [
+                "code": -32022, "message": "Unsupported protocol version",
+                "data": ["supported": .array((MCP_STATELESS_VERSIONS + MCP_PROTOCOL_VERSIONS).map(JSON.string)),
+                         "requested": .string(named)],
+            ]]
+        }
+        // A probe without a revision is answered in the stateless shape.
+        let stateless = named != nil || method == "server/discover"
+
+        let answer = await answer(method, id: id, params: params, stateless: stateless)
+        guard stateless, let result = answer["result"] else { return answer }
+        return reply(id: id, result: await complete(result, lifetime: lifetime(of: method)))
+    }
+
+    /// One request, answered as a session would answer it. What the
+    /// stateless revision took away is not answered under it, and what it
+    /// added to every result is added by the caller.
+    private func answer(_ method: String, id: JSON, params: JSON, stateless: Bool) async -> JSON {
         switch method {
         case "initialize":   return await handleInitialize(id: id, params: params)
-        case "ping":         return reply(id: id, result: [:])
+        case "server/discover": return await discover(id: id)
+        case "ping" where !stateless: return reply(id: id, result: [:])
         case "tools/list":   return await listing(id: id, key: "tools") { $0.tools }
         case "tools/call":   return await callTool(id: id, params: params)
         case "resources/list": return await listing(id: id, key: "resources") { $0.resources }
         case "resources/templates/list": return reply(id: id, result: ["resourceTemplates": []])
         case "resources/read": return await readResource(id: id, params: params)
-        case "resources/subscribe":
+        case "resources/subscribe" where !stateless:
             if let uri = params["uri"]?.stringValue { subscribed.insert(uri) }
             return reply(id: id, result: [:])
-        case "resources/unsubscribe":
+        case "resources/unsubscribe" where !stateless:
             if let uri = params["uri"]?.stringValue { subscribed.remove(uri) }
             return reply(id: id, result: [:])
         case "prompts/list": return await listing(id: id, key: "prompts") { $0.prompts }
         case "prompts/get":  return await getPrompt(id: id, params: params)
-        case "logging/setLevel": return reply(id: id, result: [:])
+        case "logging/setLevel" where !stateless: return reply(id: id, result: [:])
         default:
             return reply(id: id, code: -32601, message: "method '\(method)' is not supported")
         }
+    }
+
+    // MARK: - The stateless revision
+
+    /// Where a stateless request names its revision, and where a result
+    /// names who answered: both under `_meta`.
+    static let versionKey = "io.modelcontextprotocol/protocolVersion"
+    static let serverInfoKey = "io.modelcontextprotocol/serverInfo"
+
+    /// What a host learns without a session: the revisions spoken, newest
+    /// first, and what `initialize` would have told it.
+    private func discover(id: JSON) async -> JSON {
+        let catalogue = try? await loadCatalogue()
+        return reply(id: id, result: [
+            "supportedVersions": .array((MCP_STATELESS_VERSIONS + MCP_PROTOCOL_VERSIONS).map(JSON.string)),
+            "capabilities": capabilities(stateless: true),
+            "instructions": .string(catalogue?.instructions ?? ""),
+        ])
+    }
+
+    /// How long a host may keep a result, in milliseconds, for the results
+    /// the revision wants it said of: discovery, the listings and a read.
+    /// A listing that only changes with the build is kept five minutes;
+    /// what can change between two calls is not kept at all. A tool call
+    /// and a prompt say nothing.
+    private func lifetime(of method: String) -> Int? {
+        switch method {
+        // Discovery answered without the engine carries a name made up
+        // here, which is not one to keep.
+        case "server/discover": catalogue == nil ? 0 : 300_000
+        case "tools/list", "prompts/list", "resources/templates/list": 300_000
+        case "resources/list", "resources/read": 0
+        default: nil
+        }
+    }
+
+    /// A stateless result says it is complete and who answered; with a
+    /// lifetime it also says how long it may be kept, and that it is this
+    /// host's alone to keep (revision 2026-07-28: `resultType` on every
+    /// result; `ttlMs` and `cacheScope` on discovery, the listings and
+    /// `resources/read`, and on nothing else).
+    private func complete(_ result: JSON, lifetime: Int?) async -> JSON {
+        var object = result.objectValue ?? JSONObject()
+        object["resultType"] = "complete"
+        var meta = object["_meta"]?.objectValue ?? JSONObject()
+        meta[Self.serverInfoKey] = await serverInfo()
+        object["_meta"] = .object(meta)
+        if let lifetime {
+            object["ttlMs"] = .number(Double(lifetime))
+            object["cacheScope"] = "private"
+        }
+        return .object(object)
+    }
+
+    /// The engine's own name and version, or — when it cannot say yet —
+    /// the ones this server was made with.
+    private func serverInfo() async -> JSON {
+        (try? await loadCatalogue())?.server ?? ["name": .string(name), "version": .string(version)]
+    }
+
+    /// What `initialize` and discovery both say this server can do. The
+    /// stateless revision has no `resources/subscribe`, so a host asking
+    /// statelessly is not told there is one.
+    private func capabilities(stateless: Bool) -> JSON {
+        ["tools": ["listChanged": false],
+         "resources": ["subscribe": .bool(!stateless), "listChanged": false],
+         "prompts": ["listChanged": false]]
     }
 
     // MARK: - Handshake
@@ -116,16 +209,10 @@ public actor MCPServer {
         // handshake anyway and ask again on the first real call — refusing
         // to initialize would make the host give up on the server entirely.
         let catalogue = try? await loadCatalogue()
-        let server: JSON = catalogue?.server
-            ?? ["name": .string(name), "version": .string(self.version)]
         return reply(id: id, result: [
             "protocolVersion": .string(version),
-            "capabilities": [
-                "tools": ["listChanged": false],
-                "resources": ["subscribe": true, "listChanged": false],
-                "prompts": ["listChanged": false],
-            ],
-            "serverInfo": server,
+            "capabilities": capabilities(stateless: false),
+            "serverInfo": await serverInfo(),
             "instructions": .string(catalogue?.instructions ?? ""),
         ])
     }
